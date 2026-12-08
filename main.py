@@ -1,4 +1,4 @@
-"""BTC Ledger bot v3: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v4: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
@@ -30,7 +30,9 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Equity gate: no new buys while total holdings are below their own
     EMA (alpha 0.04); exits and trims still fire. After 72 consecutive
     flat steps the gate re-anchors to current holdings, so it cannot
-    lock out re-entry forever after a small realized loss.
+    lock out re-entry forever after a small realized loss. Full closes
+    sell the entire position exactly, so no rounding dust can keep the
+    book non-flat and defeat that re-anchor.
   - Vol gate (directional): while 24-step return volatility exceeds 0.6%
     and the trailing 24-step return is below +0.2%, the sleeve closes;
     high vol with a stronger trailing return only caps the target at the
@@ -44,7 +46,8 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Activity guarantee: the bar needs at least one filled trade. Fills are
     counted when orders actually settle, not when they are emitted. If no
     fill has happened by step 250, the bot buys 20% of the asset with the
-    strongest trailing 16-step return, retries if that order is rejected
+    strongest trailing 16-step return among assets still producing
+    candles, retries if that order is rejected
     (e.g. its fill candle is missing), and sells two steps after the buy
     fills.
 
@@ -88,6 +91,7 @@ TRAIL_COOLDOWN = 24
 DD_BREAK_PCT = 1.2
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
+EQ_REANCHOR_STEPS = 72
 FORCE_STEP = 250
 FORCE_RETRY_STEPS = 3
 MIN_PCT = 20
@@ -107,6 +111,7 @@ def after_fee(amount):
 class AssetState:
     __slots__ = ("closes", "ema_fast", "ema_slow", "dip", "peak_px",
                  "trail_out", "pending_side", "pending_amount", "pending_t",
+                 "pending_step", "last_step",
                  "trend_on", "trend_streak", "ema_n", "_raw_f", "_raw_s")
 
     def __init__(self):
@@ -120,6 +125,8 @@ class AssetState:
         self.pending_side = None
         self.pending_amount = 0
         self.pending_t = 0
+        self.pending_step = -1
+        self.last_step = -1
         self.trend_on = False
         self.trend_streak = 0
 
@@ -206,6 +213,7 @@ class Bot:
         self.eq_ema = None
         self.flat_steps = 0
         self.flat_until = -1
+        self.peak_reanchored = True
         self.fills = 0
         self.force_state = 0  # 0 need a fill, 1 buy emitted, 2 sell emitted, 3 done
         self.force_asset = None
@@ -245,11 +253,26 @@ class Bot:
         e = self.equity()
         if e <= 0:
             return None
+        st = self.assets[asset]
+        if target_pct <= 0:
+            # Full close: sell the entire position exactly. A rounded pct
+            # would strand sub-0.5% dust (qty > 0 forever), which defeats
+            # the flat-book equity re-anchor and keeps trailing stops
+            # armed on a phantom position. pct rounds up so the replay
+            # also liquidates the whole position.
+            if self.qty[asset] <= 0:
+                return None
+            cur_pct = self.weight_pct(asset)
+            pct = max(MIN_PCT, min(MAX_PCT, math.ceil(cur_pct)))
+            st.pending_side = "sell"
+            st.pending_amount = self.qty[asset]
+            st.pending_t = self.current_t
+            st.pending_step = self.step
+            return {"action": "sell", "pct": pct}
         cur_pct = self.weight_pct(asset)
         diff = target_pct - cur_pct
         if abs(diff) < 2.0:
             return None
-        st = self.assets[asset]
         if diff > 0:
             pct = int(round(diff))
             pct = max(MIN_PCT, min(MAX_PCT, pct))
@@ -266,6 +289,7 @@ class Bot:
             st.pending_side = "buy"
             st.pending_amount = spend
             st.pending_t = self.current_t
+            st.pending_step = self.step
             return {"action": "buy", "pct": pct}
         pct = int(round(-diff))
         pct = max(MIN_PCT, min(MAX_PCT, pct))
@@ -276,6 +300,7 @@ class Bot:
         st.pending_side = "sell"
         st.pending_amount = min(q, self.qty[asset])
         st.pending_t = self.current_t
+        st.pending_step = self.step
         return {"action": "sell", "pct": pct}
 
     def emit_q(self, asset, target_pct):
@@ -325,32 +350,45 @@ class Bot:
                 self.force_state = 3
 
     def on_step_start(self, step):
+        # Orphan-pending sweep: an order decided at step s fills at s+1 or
+        # is rejected. If its asset produced no candle since, apply_pending
+        # never ran and the stale pending would keep distorting the
+        # exposure cap; clear it once its fill window has passed.
+        for a in ASSETS:
+            st = self.assets[a]
+            if st.pending_side is not None and step > st.pending_step + 1:
+                st.pending_side = None
+                st.pending_amount = 0
         if self.last_equity > self.peak:
             self.peak = self.last_equity
         e = self.last_equity
         self.eq_ema = e if self.eq_ema is None else e * EQ_EMA_ALPHA + self.eq_ema * (1 - EQ_EMA_ALPHA)
         # Equity-gate re-anchor: while flat, eq_ema decays toward equity
         # from above and stays fractionally above it forever, which would
-        # lock out re-entry after any small realized loss. After 24 flat
-        # steps the gate re-anchors to current holdings.
+        # lock out re-entry after any small realized loss. After
+        # EQ_REANCHOR_STEPS flat steps the gate re-anchors to current
+        # holdings.
         if all(self.qty[a] == 0 for a in ASSETS) and all(
             self.assets[a].pending_side is None for a in ASSETS
         ):
             self.flat_steps += 1
-            if self.flat_steps >= 72:
+            if self.flat_steps >= EQ_REANCHOR_STEPS:
                 self.eq_ema = e
                 self.flat_steps = 0
         else:
             self.flat_steps = 0
-        if self.flat_until >= 0 and step == self.flat_until + 1:
+        if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
             # Cooldown expired: re-anchor the peak to current holdings so a
             # realized loss below the old peak cannot re-arm the breaker
-            # forever (permanent lockout).
+            # forever (permanent lockout). >= with a once-per-event flag,
+            # so a step with no candles cannot skip the re-anchor.
             self.peak = e
+            self.peak_reanchored = True
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
             if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
                 self.flat_until = step + COOLDOWN_STEPS
+                self.peak_reanchored = False
                 for a in ASSETS:
                     self.assets[a].dip = False
 
@@ -372,9 +410,9 @@ class Bot:
             vol_capped = True
         tr = st.sleeve_trail_ret()
         # Asymmetric trail thresholds: enter at >= +0.5%, exit only below 0,
-        # so hovering near the entry line cannot churn full closes. Fresh
-        # entries also need a minimum EMA spread so a bare crossover in
-        # chop cannot open the sleeve.
+        # so hovering near the entry line cannot churn full closes. (The
+        # EMA spread below only sizes the sleeve 20% vs 40%; it is not an
+        # entry condition.)
         trail_ok = tr is not None and (
             tr >= TRAIL_MIN_RET or (self.weight_pct(asset) > 0 and tr >= 0.0)
         )
@@ -418,13 +456,20 @@ class Bot:
                 return None
             if step < FORCE_STEP:
                 return None
+            # Pick among assets with a recent candle (this step or within
+            # 2 steps). A leader whose candles stopped would otherwise be
+            # picked forever and never trade, stalling the guarantee; the
+            # freshness window ages it out within 3 steps.
+            fresh = [a for a in ASSETS if self.assets[a].last_step >= step - 2]
+            if not fresh:
+                fresh = [max(ASSETS, key=lambda a: self.assets[a].last_step)]
             best, best_r = None, None
-            for a in ASSETS:
+            for a in fresh:
                 r = self.assets[a].trail_ret(16)
                 if r is not None and (best_r is None or r > best_r):
                     best, best_r = a, r
             if best is None:
-                best = asset
+                best = asset if asset in fresh else fresh[0]
             if asset == best:
                 d = self.emit_q(asset, MIN_PCT)
                 if d != HOLD:
@@ -480,6 +525,7 @@ class Bot:
         self.apply_pending(asset, t, open_price)
         self.latest[asset] = close_price
         st = self.assets[asset]
+        st.last_step = step
         st.closes.append(close_price)
         st.update_ema(close_price)
         st.update_trend()

@@ -1,4 +1,4 @@
-# Strategy v3 — quantized slow-trend sleeve, hardened gates
+# Strategy v4 — quantized slow-trend sleeve, hardened gates
 
 ## How the bot decides
 
@@ -102,7 +102,12 @@ parameter count was kept low and no parameter was tuned to the dev window
 specifically. Version 3's changes were driven by an independent audit of
 v2 and re-verified on the same suites, plus two targeted regression tests
 (breaker lockout recovery; activity guarantee under a dropped fill
-candle). Full numbers: results.md.
+candle). Version 4 fixes the residual defects a follow-up audit found in
+v3: full closes that stranded rounding dust (which silently defeated the
+equity gate's flat re-anchor), an activity guarantee that could stall
+forever on an asset whose candles stopped, a breaker re-anchor that a
+candle-less step could skip, and stale pending orders distorting the
+exposure cap during candle outages. Full numbers: results.md.
 
 Three findings drove the design:
 
@@ -124,29 +129,39 @@ Three findings drove the design:
   never fired there. On any future window with a mid-episode dip followed
   by a recovery, the same mechanisms forfeit the entire recovery. v3
   re-anchors both after their cooldowns and accepts the extra trades
-  that come with being allowed back in.
+  that come with being allowed back in. v4 found a third instance of the
+  same pattern: v3's rounded full closes could strand sub-0.5% dust
+  positions, and a non-zero dust balance meant the book never counted as
+  flat, so the equity gate's re-anchor never fired — another accidental
+  lockout, and another reason v3's dev score was flattered. v4 closes
+  positions exactly (quantity zero, verified by regression test).
 
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v3 (this bot)** | 1.029720 | 1.472% | **1.014563** | 9 |
+| **v4 (this bot)** | 0.987341 | 1.369% | **0.973828** | 14 |
+| v3 (superseded) | 1.029720 | 1.472% | 1.014563 | 9 |
 | v2 (superseded) | 1.045920 | 1.464% | 1.030609 | 15 |
 | v1 (dip-only) | 0.998724 | 0.205% | 0.996673 | 8 |
 | hold (ineligible: no trade) | 1.000000 | 0.000% | 1.000000 | 0 |
 | momentum baseline | 0.787967 | 21.203% | 0.620892 | 440 |
 | buy & hold 95% | 1.078414 | 2.377% | 1.052783 | 3 |
 
-v3 scores 1.6 points below v2 on the dev window. That is the expected
-cost of removing v2's accidental protections on the one path where they
-never fired: hysteresis and the earlier, bias-corrected trend start
-reshuffle dev entries, and the tighter breaker is live throughout. The
-graded window is a future, unseen 288 steps; what v3 buys there is
-recovery capture after a breaker event (v2: structurally zero), an
-activity guarantee that survives a rejected order (v2: could finish
-unranked), a cap that holds under same-step multi-asset entries, and a
-trend test that is live 16 steps earlier. On the synthetic suites v3's
-fresh-seed worst case (0.9402) matches v2's (0.9415), its trend-up median
-is higher (1.068 vs 1.037), and its pooled median gives up ~1 point
-(0.980 vs 0.989) — the price of trading recoveries instead of sitting
-them out. Full numbers: results.md.
+v4 scores 4.1 points below v3 on the dev window, and an ablation
+isolates the cause exactly: reverting only the exact-close fix restores
+v3's dev score to the pBTC (1.014563). v3's rounded exits stranded dust
+on this path, the dust kept the book non-flat, the equity gate never
+re-anchored, and the resulting accidental lockout suppressed five
+re-entries that lose money on this particular window. That is the same
+flattery pattern as v2's breaker lockout, one layer down: a defect that
+looks like discipline on the one path where it happens to help. On the
+synthetic suites the picture is nearly neutral — pooled median 0.9786
+vs v3's 0.9798, trend-up median 1.067 vs 1.068, fresh-seed worst 0.9258
+vs 0.9402 — while v4 removes failure modes that are catastrophic rather
+than marginal: a dust-defeated re-anchor (post-dip lockout returns), an
+activity guarantee that stalls on a silent asset (zero filled trades,
+unranked — v3 fails that regression test outright), and cap distortion
+from orphaned pending orders. The graded window is a future, unseen 288
+steps; v4 is the version whose protections all actually fire there.
+Full numbers: results.md.
