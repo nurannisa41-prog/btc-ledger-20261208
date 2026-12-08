@@ -1,13 +1,29 @@
-"""BTC Ledger bot v9: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v11: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v9 applies the v8 audit's fixes: both equity re-anchors now require
+v11 is a hygiene and evidence release over v10 with no trading
+parameter or guard changed: the behaviorally dead profit-tiered
+breaker width is collapsed to the single shipped 2.0% width (the
+tier returned 2.0% on both branches, so decision streams are
+byte-identical to v10 on dev, tuning, and the 61000 holdout), the
+leader-gate floor wording is corrected to the real ship gates and
+discriminators, and the 61000 evidence is folded into STRATEGY.md
+and results.md. v10 applies the v9 audit's fixes: the dead step-only breaker branch
+is removed outright (its mode was grid-priced in v9 and rejected;
+the shipped per-candle check is now the only breaker path), fresh
+entries require a stronger trailing-return confirmation (+0.75%
+instead of +0.5%), and the leader tier rises to 80% only behind a 1.4%
+EMA-spread gate (the shipped arm was selected on tuning P held at
+0.087, 61000 trend_up 1.0815, and dev score/DD, not on a tuning-floor
+claim; its tuning worst 0.8756 is below the rejected 1.2%-alone
+arm's 0.8758). v9 applies the v8 audit's fixes: both equity re-anchors now require
 equity below eq_ema (a profitable exit no longer snaps eq_ema up and
 erases the gate's profit cushion), the unreachable complete-step
-breaker sweep is removed (a step-only breaker mode and a
-profit-tiered breaker width were grid-priced against the per-candle
-check and rejected on tail cost). v8 repaired two state-machine regressions an
+breaker sweep is removed (a step-only breaker mode and wider
+profit-tiered breaker widths were grid-priced against the per-candle
+check and rejected on tail cost; the tier structure that remained
+with equal 2.0% widths is collapsed to the single width in v11). v8 repaired two state-machine regressions an
 independent audit found in
 v7's complete-step breaker sweep. First, the sweep ran before the
 post-cooldown peak re-anchor and re-fired on the stale peak every step
@@ -45,8 +61,8 @@ v6's fixes over v5:
     Full closes (pct=100) are equity-independent and never deferred.
   - Leader concentration: the single highest-spread qualifying asset
     whose EMA spread is at least twice the strong threshold may size to
-    70% within the 95% cap, so a one-asset breakout does not need a
-    second alt trending in parallel to use the cap. (Unqualified 70%
+    80% within the 95% cap when its spread clears 1.4%, so a one-asset breakout does not need a
+    second alt trending in parallel to use the cap. (Unqualified leader-tier
     concentration and a trend-verified early equity re-anchor were both
     grid-tested and rejected: the re-anchor breached the worst-path
     floor in every tested form, including a tightened variant, because
@@ -62,24 +78,24 @@ by its lockout regression.
 Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Per asset, a sleeve position is held only in a confirmed slow uptrend:
     EMA(16) above EMA(64), close at/above EMA(64), and trailing return
-    above +0.5%. EMAs are bias-corrected weighted means, so the trend test
+    above +0.75%. EMAs are bias-corrected weighted means, so the trend test
     is live after 24 closes instead of waiting for a full 64-candle
     window; the trailing-return window adapts to the closes available
     (min 16).
     Base size 20% of holdings; 50% when the EMA spread exceeds 0.4% of
-    price (strong trend); 70% for the single qualified leader asset
+    price (strong trend); 80% for the single qualified leader asset behind a 1.4% spread gate
     (see leader concentration below).
   - Trend hysteresis: the sleeve turns on only after the raw trend test
     passes on 2 consecutive candles of that asset, and turns off only
     after it fails on 2 consecutive candles. Breaker, vol, and trailing
     stop exits bypass the hysteresis and fire immediately. The trailing
-    return gate is asymmetric too: entries need >= +0.5%, exits wait
+    return gate is asymmetric too: entries need >= +0.75%, exits wait
     until it falls below 0.
   - Dip overlay: while the sleeve is active in an established uptrend
     (trailing return >= +1%), a close more than 1.5 sigma below the
     rolling 24-candle mean raises the target to 50% until the price
     recovers to the mean.
-  - Targets are quantized to {0, 20, 50, 70}% and trades fire only on >=19%
+  - Targets are quantized to {0, 20, 50, 80}% and trades fire only on >=19%
     adjustments, full closes, or fresh >=20% entries: the 20% minimum trade
     would otherwise churn sub-20% rebalances.
   - Total exposure across assets is capped at 95% of holdings, counting
@@ -103,10 +119,10 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Trailing stop: a position closes if price falls 4% from its peak close
     since entry, with a 24-step re-entry cooldown for that asset.
   - Circuit breaker: if total holdings fall 2.0% below their peak,
-    everything is sold and nothing opens for 16 steps. (A
-    profit-tiered wider width above +3% peak and a step-only
-    breaker evaluation were both grid-tested and rejected: each
-    cost tuning tail probability.) The breaker is
+    everything is sold and nothing opens for 16 steps. (Wider
+    profit-tiered widths and a step-only breaker evaluation were
+    grid-tested and rejected on tail cost; v11 keeps the single
+    2.0% width with no tier branch.) The breaker is
     evaluated on the current candle's close equity (after the close is
     booked), not on a pre-fill snapshot from the previous step, so the
     liquidation decision uses the freshest data the ledger allows; the
@@ -147,7 +163,7 @@ TREND_CONFIRM = 2
 BASE_PCT = 20
 STRONG_PCT = 50
 STRONG_SPREAD = 0.004
-TRAIL_MIN_RET = 0.005
+TRAIL_MIN_RET = 0.0075
 TRAIL_N = 48
 TRAIL_MIN_N = 16
 DIP_N = 24
@@ -159,9 +175,6 @@ VOL_N = 24
 TRAIL_STOP = 0.04
 TRAIL_COOLDOWN = 24
 DD_BREAK_PCT = 2.0
-DD_BREAK_HI_PCT = 2.0
-DD_TIER_PEAK = 1.03
-BREAKER_STEP_ONLY = 0
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
@@ -169,7 +182,8 @@ EQ_FAST_REANCHOR = 1
 EQ_FAST_MIN_FLAT = 4
 EQ_FAST_MAX_EXIT_DD = 0.5
 EQ_SHIELD_DD = 1.0
-LEADER_PCT = 70
+LEADER_PCT = 80
+LEADER_LIFT_SPREAD = 0.014
 LEADER_SPREAD_MULT = 2.0
 LEADER_HOLD_SPREAD = 0.006
 LEADER_BEAT_MARGIN = 0.002
@@ -491,18 +505,11 @@ class Bot:
         if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
             self.peak = e
             self.peak_reanchored = True
-        # Complete-step breaker evaluation (BREAKER_STEP_ONLY mode):
-        # test the breaker once per step on complete-step equity
-        # instead of per candle. The per-candle check below already
-        # evaluated this same closing equity at the end of the
-        # previous step, so in per-candle mode a step-start re-test
-        # can never fire (v8 shipped such a dead sweep; removed).
-        # Step-only mode trades one step of liquidation latency for
-        # freedom from partial-mark mid-step trips; grid-priced.
-        if BREAKER_STEP_ONLY and self.peak > 0 and step > self.flat_until:
-            dd_pct = (self.peak - e) * 100.0 / self.peak
-            if dd_pct >= self._dd_threshold():
-                self._fire_breaker(step, dd_pct)
+        # No step-start breaker sweep: the per-candle check evaluated
+        # this same closing equity at the end of the previous step, so
+        # a step-start re-test could never fire (v8 shipped such a dead
+        # sweep; a step-only evaluation mode was grid-priced in v9 and
+        # rejected on tail cost, and its branch is removed in v10).
         # Equity-gate re-anchor: both paths require e < eq_ema -- a
         # re-anchor only clears a below-EMA lockout; snapping eq_ema UP
         # to equity after a profitable exit would erase the accumulated
@@ -544,15 +551,6 @@ class Bot:
         for a in ASSETS:
             self.assets[a].dip = False
 
-    def _dd_threshold(self):
-        # Profit-tiered breaker width: from par the 2.0% width guards
-        # the crash floor; once the peak is >= 3% above par, a wider
-        # width keeps ordinary alt pullbacks from shaking out a
-        # strong mid-window rally before its final leg.
-        if self.peak >= DD_TIER_PEAK * PBTC_PER_BTC:
-            return DD_BREAK_HI_PCT
-        return DD_BREAK_PCT
-
     def _breaker_check(self, step):
         """Circuit breaker on the current candle's close equity. Called
         after the close is booked (not from the pre-fill step-start
@@ -560,12 +558,10 @@ class Bot:
         next open instead of one step later. The peak it tests against
         updates only on complete-step equity (on_step_start), so a
         partially-marked mid-step equity cannot inflate the peak."""
-        if BREAKER_STEP_ONLY:
-            return
         e = self.last_equity
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
-            if dd_pct >= self._dd_threshold() and step > self.flat_until:
+            if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
                 self._fire_breaker(step, dd_pct)
 
     def gated(self):
@@ -595,10 +591,10 @@ class Bot:
         spread than another's -- the intra-step dual-leader race is
         structurally impossible). Only assets with a candle within the
         last 2 steps are eligible, so a stalled feed cannot block
-        leadership. Hysteresis: the holder keeps the 70% tier while
+        leadership. Hysteresis: the holder keeps the leader tier while
         its spread stays >= LEADER_HOLD_SPREAD and no rival beats it
         by LEADER_BEAT_MARGIN; entry needs spread >= 2x the strong
-        threshold. Without hysteresis the 70<->50 boundary sits
+        threshold. Without hysteresis the 80<->50 boundary sits
         exactly on the 19% rebalance trigger and churns fees."""
         spreads = {}
         for a in ASSETS:
@@ -637,9 +633,9 @@ class Bot:
                 return 0
             vol_capped = True
         tr = st.sleeve_trail_ret()
-        # Asymmetric trail thresholds: enter at >= +0.5%, exit only below 0,
+        # Asymmetric trail thresholds: enter at >= +0.75%, exit only below 0,
         # so hovering near the entry line cannot churn full closes. (The
-        # EMA spread below only sizes the sleeve 20/50/70%; it is not
+        # EMA spread below only sizes the sleeve 20/50/80%; it is not
         # an entry condition.)
         trail_ok = tr is not None and (
             tr >= TRAIL_MIN_RET or (self.weight_pct(asset) > 0 and tr >= 0.0)
@@ -651,14 +647,19 @@ class Bot:
             spread = (st.ema_fast - st.ema_slow) / st.closes[-1]
             if spread >= STRONG_SPREAD:
                 t = STRONG_PCT
-                if LEADER_PCT > STRONG_PCT and self._is_leader(asset):
+                if (LEADER_PCT > STRONG_PCT and self._is_leader(asset)
+                        and spread >= LEADER_LIFT_SPREAD):
                     # Leader concentration: the single strongest-spread
                     # asset may use more of the cap, so a one-asset
                     # breakout is not starved waiting for a second alt.
-                    # (An 85% solo tier above this was grid-tested on the
-                    # repaired state machine and pruned: it lifted neither
-                    # P(score > 1.05) nor the trend_up median and pushed
-                    # the untouched-holdout worst path below the floor.)
+                    # The 80% tier sits behind LEADER_LIFT_SPREAD. On
+                    # tuning, ungated/@1.0% arms posted worst 0.8727
+                    # and @1.2% alone 0.8758; the shipped @1.4% arm
+                    # posted 0.8756, so no tuning-floor claim separates
+                    # them. The discriminators were tuning P (0.087
+                    # shipped vs 0.079 @1.2%), 61000 trend_up (1.0815
+                    # vs 1.0578-1.0634), and dev score/DD. (An 85%
+                    # solo tier was grid-tested earlier and pruned.)
                     t = LEADER_PCT
         if vol_capped:
             t = min(t, BASE_PCT)

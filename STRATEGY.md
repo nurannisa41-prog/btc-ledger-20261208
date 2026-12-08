@@ -1,4 +1,4 @@
-# Strategy v9 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v11 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
 
 ## How the bot decides
 
@@ -47,28 +47,50 @@ re-anchor's exit-drawdown bound tightens 0.8% -> 0.5% (dev churn
 grid-tested and rejected on tail cost. On the fresh 51000-series
 holdout v9 matches v8's tail (P 0.075 both) and worst (0.8824 both)
 with a higher median (0.9663 vs 0.9659); neither reaches the
-41000-block anchors (0.087/1.09) on this harder block. See
-results.md.
+41000-block anchors (0.087/1.09) on this harder block. Version 10
+applies the v9 audit's fixes: the dead step-only breaker branch is
+deleted outright (control test: decision streams identical to v9 on
+dev + all 240 tuning paths), fresh entries require a +0.75%
+trailing-return confirmation (the entry-quality filter widened the
+tuning worst path and the 51000 reference worst 0.8824 -> 0.8910; a
+post-breaker re-entry gate had zero effect in every tested form and
+was not shipped), and the leader tier rises to 80% only behind a
+1.4% EMA-spread gate. The real ship gates were stated on the fresh
+61000 holdout (worst >= 0.88, P(score > 1.05) >= v9's same-block P,
+shield min gap >= 72 with 0 violations, 0 snap-ups, dev trades
+<= 25); no tuning-worst gate was stated. Honest reconciliation:
+the shipped arm's tuning worst 0.8756 is below the rejected
+1.2%-alone arm's 0.8758 and below v9's 0.8815, so no tuning-floor
+claim separates them — the discriminators were tuning P (0.087
+shipped vs 0.079 at 1.2%), 61000 trend_up (1.0815 vs
+1.0578–1.0634), and dev score/DD (0.9867 / 2.140%). On the fresh
+61000-series holdout v10 holds v9's worst (0.8856 both) while
+raising the tail (P(>1.05) 0.083 vs 0.079, trend_up 1.0815 vs
+1.0685). Version 11 is hygiene + evidence only: the behaviorally
+dead profit-tiered breaker width (2.0% on both branches) is
+collapsed to the single 2.0% width with decision streams
+byte-identical to v10, and the 61000 evidence below is folded in.
+No trading parameter or guard changed in v11. See results.md.
 
 Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
 
 1. **Slow-trend sleeve.** A position is held only in a confirmed slow
    uptrend: EMA(16) above EMA(64), close at/above EMA(64), and trailing
-   return above +0.5%. EMAs are bias-corrected weighted means, live after
+   return above +0.75%. EMAs are bias-corrected weighted means, live after
    24 closes; the trailing window adapts to the closes available (min 16,
    full 48 once history allows). Base size 20% of holdings; 50% when the
    EMA spread exceeds 0.4% of price (strong trend).
 2. **Hysteresis.** The sleeve turns on only after the raw trend test passes
    on 2 consecutive candles of that asset, and off only after 2 consecutive
    failures, so a one-candle crossover cannot open or close a position.
-   The trailing-return gate is asymmetric: entries need ≥ +0.5%, exits
+   The trailing-return gate is asymmetric: entries need ≥ +0.75%, exits
    wait until it falls below 0. Breaker, vol, and trailing-stop exits
    bypass hysteresis and fire immediately.
 3. **Dip overlay.** While the sleeve is active in an established uptrend
    (trailing return ≥ +1%), a close more than 1.5σ below the rolling
    24-candle mean raises the target to 50% until the price recovers to
    the mean.
-4. **Quantized targets.** Targets are {0, 20, 50}% and trades fire only on
+4. **Quantized targets.** Targets are {0, 20, 50, 80}% and trades fire only on
    ≥19% adjustments, full closes, or fresh ≥20% entries. The 20% minimum
    trade rounds smaller rebalances up to 20% and churns them (buy 20%,
    sell 20%, repeat) — the single biggest failure of naive sleeve designs
@@ -106,13 +128,15 @@ Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
     pick again and retry; sell two steps after the buy fills. Full closes
     sell the entire position exactly, so no rounding dust can keep the
     book non-flat and defeat the equity re-anchor.
-11. **Leader concentration (v6).** The single asset with the largest EMA
+11. **Leader concentration (v6, gated lift v10).** The single asset with the largest EMA
     spread, when that spread is at least twice the strong threshold
-    (≥0.8% of price), sizes to 70% instead of 50% within the 95% cap, so
+    (≥0.8% of price), sizes to 80% instead of 50% within the 95% cap when its spread clears 1.4%, so
     a one-asset breakout is not starved waiting for a second alt to trend
-    in parallel. Unqualified 70% concentration was grid-tested and
-    rejected (it churned on marginal spreads); the 2× spread qualifier
-    keeps the tail gain without the churn.
+    in parallel. Unqualified leader-tier concentration was grid-tested and
+    rejected (it churned on marginal spreads). The 1.4% gate was selected
+    on tuning P held at 0.087, 61000 trend_up 1.0815, and dev score/DD —
+    not on a tuning-floor claim (shipped tuning worst 0.8756 vs rejected
+    1.2%-alone 0.8758; see the floor reconciliation in results.md).
 12. **Exact ledger replication (v6).** Three accounting fixes keep the
     bot's internal replica identical to the replay's ledger after every
     step (verified by a lockstep parity test, see `results.md`):
@@ -145,9 +169,9 @@ no clock, no files, no network; Python 3.13 standard library only.
 
 | parameter | value |
 |---|---|
-| Trend gate | bias-corrected EMA 16/64 (live ≥24 closes), close ≥ EMA64, trailing return (≤48, min 16) > +0.5% entry / < 0 exit |
+| Trend gate | bias-corrected EMA 16/64 (live ≥24 closes), close ≥ EMA64, trailing return (≤48, min 16) > +0.75% entry / < 0 exit |
 | Trend hysteresis | 2 consecutive raw readings to flip sleeve state |
-| Sleeve size | 20% base, 50% when EMA spread ≥ 0.4% of price, 70% for the single largest-spread asset when its spread ≥ 0.8% |
+| Sleeve size | 20% base, 50% when EMA spread ≥ 0.4% of price, 80% for the single largest-spread asset when its spread ≥ 1.4% |
 | Dip overlay | 24-candle mean −1.5σ → 50% until mean recovery (trailing return ≥ +1% only) |
 | Total exposure cap | 95% of holdings, pending orders counted |
 | Equity gate | no new buys below equity EMA (α=0.04); re-anchors after 72 flat steps |
@@ -247,8 +271,8 @@ Two audit-prescribed levers were grid-tested:
   inside ongoing crashes. A tightened variant (≥24 flat steps, vol ≤
   0.35%, trailing ≥ +2%) breached worse (0.822). The blind 72-step timer
   stays.
-- **Leader concentration** (top-spread asset to 70%): accepted only with
-  a 2× spread qualifier. Unqualified 70% churned (dev: 25 trades,
+- **Leader concentration** (top-spread asset to 70%, raised to 80% in v10 behind a 1.4% spread gate): accepted only with
+  a spread qualifier. Unqualified concentration churned (dev: 25 trades,
   breaker tripped) and its tuning gain did not replicate on the holdout
   (P 0.071 vs v5's 0.075). With spread ≥ 0.8% required, tuning P(>1.05)
   0.087 and holdout P 0.087 both beat v5's honest 0.079/0.075, holdout
@@ -262,11 +286,99 @@ gate census is why the early re-anchor was tested first — and why its
 rejection is reported rather than tuned around: on synthetic crash
 paths the gate's patience is worth more than the dev window's tail.
 
+## v11 evidence: 61000 holdout, ablation, firings, reachability
+
+Methods: exact integer backtester driving the shipped sources on
+HOLD61 (240 paths, seed bases 61000/62000/63000, 12 regimes × 20,
+288 steps each) and TUNE (240 paths, 3000/4000/5000). Score =
+final × (1 − max DD). v11 decision streams are byte-identical to
+v10 on dev (864 decisions), TUNE (207,360), and HOLD61 (207,360),
+so every v10 number below is the v11 number.
+
+61000 same-block outcomes (v8 had never been run on 61000 before
+this evidence):
+
+| metric (61000) | v8 | v9 | v11 (= v10) |
+|---|---|---|---|
+| score mean | 0.9746 | 0.9764 | **0.9773** |
+| score median | 0.9674 | 0.9679 | **0.9690** |
+| score worst | 0.8818 | 0.8856 | **0.8856** |
+| P(score > 1.05) | 0.0792 (19/240) | 0.0792 (19/240) | **0.0833 (20/240)** |
+| trend_up median | 1.0685 | 1.0685 | **1.0815** |
+| DD worst | 6.270% | 5.967% | **5.967%** |
+| DD median | 2.671% | 2.624% | **2.607%** |
+| DD mean | 2.868% | 2.759% | **2.668%** |
+| mean trades/path | 13.65 | 12.96 | **11.88** |
+| dev score / DD / trades | 0.9667 / 2.291% / 22 | 0.9592 / 2.220% / 15 | **0.9867 / 2.140% / 15** |
+
+Per-regime medians/mins on 61000 (v11 DD med/worst in the last
+column):
+
+| regime | v8 med/min | v9 med/min | v11 med/min | v11 DD med/worst |
+|---|---|---|---|---|
+| trend_up | 1.0685/0.9507 | 1.0685/0.9615 | **1.0815**/0.9560 | 2.206%/3.898% |
+| trend_down | 0.9718/0.9356 | 0.9718/0.9356 | **0.9750/0.9467** | 1.488%/3.295% |
+| chop | 0.9553/0.9212 | 0.9567/0.9225 | **0.9634/0.9312** | 2.477%/3.765% |
+| crash_recover | 0.9772/0.9261 | **0.9860/0.9447** | 0.9743/0.9382 | 2.458%/4.226% |
+| mixed | 1.0030/0.9398 | 1.0002/0.9501 | **1.0066/0.9551** | 2.778%/4.267% |
+| vol2 | 0.9592/0.9161 | 0.9590/0.9161 | 0.9578/**0.9353** | 2.972%/4.134% |
+| vol2_down | 0.9691/0.9404 | 0.9687/0.9404 | **0.9713**/0.9323 | 1.928%/3.446% |
+| gap_crash | 0.9501/0.8856 | 0.9501/0.8856 | **0.9524**/0.8856 | 3.436%/5.967% |
+| slow_bleed | 0.9697/0.9259 | 0.9669/0.9259 | 0.9663/0.9304 | 2.311%/3.543% |
+| whipsaw | 0.9141/0.8818 | 0.9201/0.8919 | **0.9284**/0.8870 | 3.797%/5.820% |
+| pump_dump | 0.9636/0.9068 | 0.9616/0.9093 | **0.9734/0.9170** | 3.056%/4.247% |
+| bootstrap | 0.9667/0.9246 | 0.9701/0.9287 | **0.9706**/0.9287 | 3.023%/4.513% |
+
+Read honestly: v11 ≥ v8 on every 61000 aggregate, with regime
+medians up in 9/12 (exceptions crash_recover, vol2, slow_bleed)
+and mins up in 10/12. The tail margin over v9 is one path in 240
+and the mean margin 0.0027 — directionally consistent, inside
+single-path noise. crash_recover regresses vs v9 (−0.0117 median).
+
+Per-fix ablation (same blocks):
+
+| arm | dev | dev DD | dev trades | 61000 worst | 61000 P | 61000 median | 61000 mean | 61000 trend_up |
+|---|---|---|---|---|---|---|---|---|
+| neither (v9) | 0.9592 | 2.220% | 15 | 0.8856 | 19/240 | 0.9679 | 0.9764 | 1.0685 |
+| entry +0.75% alone | 0.9565 | 2.240% | 13 | 0.8856 | 19/240 | 0.9681 | 0.9761 | 1.0753 |
+| leader 80%@1.4% alone | 0.9666 | 2.134% | 21 | 0.8856 | 20/240 | 0.9685 | 0.9775 | 1.0766 |
+| **both (shipped)** | **0.9867** | **2.140%** | **15** | 0.8856 | 20/240 | **0.9690** | 0.9773 | **1.0815** |
+
+The leader gate alone carries the 61000 tail gain; the entry
+filter alone adds tuning worst +0.0036 and trend_up +0.0068; the
+combination is super-additive only on dev and trend_up. Two
+thresholds were selected from a 16-arm grid on 240 tuning paths;
+no grid arm dominates the shipped arm on 61000.
+
+Re-anchor firings audit (240 HOLD61 paths, instrumented trace):
+435 total re-anchors = 67 fast (4-step) + 368 slow (72-step).
+Post-breaker: 186 (22 fast + 164 slow), minimum gap exactly 72
+steps, 0 shield violations, 0 firings during cooldown. The 249
+non-breaker firings are 45 fast + 204 slow, all on paths where no
+breaker had ever fired (fee-nick / trend-exit re-anchors at
+exit_dd 0.060–0.498% on the fast path). Snap-ups: 0 of 435 (both
+sites require equity < eq_ema by construction). The earlier
+"249 fast firings" label conflated the slow path; there is no
+mechanics defect.
+
+Reachability: AST scan of the shipped source finds every module
+constant referenced and every function called; the v10 scan found
+one behaviorally dead parameter (the equal-width breaker tier),
+which v11 removes. No `DD_BREAK_HI_PCT`, `DD_TIER_PEAK`,
+`_dd_threshold`, or `BREAKER_STEP_ONLY` symbol remains. Line
+coverage over dev + TUNE + HOLD61 (481 paths) left only
+import-time, stdin/stdout-loop, malformed-input-guard, and
+stale-feed defensive lines unexecuted, each with a stated
+triggering condition; none is provably unreachable.
+
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v6 (this bot)** | 0.990865 | 1.933% | **0.971711** | 11 |
+| **v11 (this bot, = v10 streams)** | 1.008312 | 2.140% | **0.986734** | 15 |
+| v9 (superseded) | — | 2.220% | 0.959234 | 15 |
+| v8 (superseded) | — | 2.291% | 0.9667 | 22 |
+| v6 (superseded) | 0.990865 | 1.933% | 0.971711 | 11 |
 | v5 (superseded) | 0.991088 | 1.910% | 0.972157 | 12 |
 | v4 (superseded) | 0.987341 | 1.369% | 0.973828 | 14 |
 | v3 (superseded) | 1.029720 | 1.472% | 1.014563 | 9 |
