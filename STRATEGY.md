@@ -1,4 +1,4 @@
-# Strategy v5 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v6 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
 
 ## How the bot decides
 
@@ -11,11 +11,14 @@ Versions 3–4 kept the sleeve and removed a stack of accidental lockouts an
 independent audit found (a breaker that never re-armed, an activity
 guarantee that counted emitted orders instead of fills, rounding dust that
 defeated the equity re-anchor, an activity pick that could stall on a silent
-asset). Version 5 keeps every v4 safeguard and re-tunes the exposure
-parameters for the actual payoff structure: a single future 288-step window
-in a ~6,800-entry field where only Top-50 placement pays. In that structure
-median score is nearly irrelevant — the right tail decides — so v5 trades a
-little floor for convexity, selected by grid search (below).
+asset). Version 5 re-tuned the exposure parameters for the actual payoff
+structure: a single future 288-step window in a ~6,800-entry field where
+only Top-50 placement pays. In that structure median score is nearly
+irrelevant — the right tail decides — so v5 traded a little floor for
+convexity. Version 6 keeps v5's parameters and fixes the defects a second
+independent audit found in v5 (below), re-measuring everything on an
+honest holdout: v5's grid had selected parameters on the same 480 paths
+it reported as validation, so its tail estimates were biased upward.
 
 Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
 
@@ -73,6 +76,34 @@ Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
     pick again and retry; sell two steps after the buy fills. Full closes
     sell the entire position exactly, so no rounding dust can keep the
     book non-flat and defeat the equity re-anchor.
+11. **Leader concentration (v6).** The single asset with the largest EMA
+    spread, when that spread is at least twice the strong threshold
+    (≥0.8% of price), sizes to 70% instead of 50% within the 95% cap, so
+    a one-asset breakout is not starved waiting for a second alt to trend
+    in parallel. Unqualified 70% concentration was grid-tested and
+    rejected (it churned on marginal spreads); the 2× spread qualifier
+    keeps the tail gain without the churn.
+12. **Exact ledger replication (v6).** Three accounting fixes keep the
+    bot's internal replica identical to the replay's ledger after every
+    step (verified by a lockstep parity test, see `results.md`):
+    - Full closes emit pct=100. The ledger clamps an excess sell pct to
+      the whole position, so the close liquidates exactly the position
+      even when the asset gaps up between the decision close and the
+      fill open. v5's `ceil(cur_pct)` could liquidate less than the
+      position and strand real-ledger dust while the internal quantity
+      read zero.
+    - The equity peak and the equity gate read complete-step equity only
+      (snapshotted at step start). The breaker test stays live on the
+      current close, but a partially-marked mid-step equity can no
+      longer inflate the peak or flip the gate for assets processed
+      later in the same step.
+    - Buys and partial sells defer one step while another asset's
+      previous-step fill is still unapplied. The ledger fills pending
+      orders at step start; the bot learns other assets' opens only when
+      their candles arrive, so sizing an order in that window would use
+      equity the ledger does not have (v5 desynced its replica this way
+      on the dev window itself). Full closes are equity-independent
+      under pct=100 and are never deferred.
 
 The bot replicates the ledger exactly — integer pBTC balances, fills at the
 next candle's open (rejected if the asset has no candle at the next step),
@@ -86,7 +117,7 @@ no clock, no files, no network; Python 3.13 standard library only.
 |---|---|
 | Trend gate | bias-corrected EMA 16/64 (live ≥24 closes), close ≥ EMA64, trailing return (≤48, min 16) > +0.5% entry / < 0 exit |
 | Trend hysteresis | 2 consecutive raw readings to flip sleeve state |
-| Sleeve size | 20% base, 50% when EMA spread ≥ 0.4% of price |
+| Sleeve size | 20% base, 50% when EMA spread ≥ 0.4% of price, 70% for the single largest-spread asset when its spread ≥ 0.8% |
 | Dip overlay | 24-candle mean −1.5σ → 50% until mean recovery (trailing return ≥ +1% only) |
 | Total exposure cap | 95% of holdings, pending orders counted |
 | Equity gate | no new buys below equity EMA (α=0.04); re-anchors after 72 flat steps |
@@ -162,11 +193,51 @@ table and per-regime numbers: results.md.
   (0.087 vs 0.048) and trend_up median 1.098 vs 1.067, while keeping
   the fresh-seed worst case at 0.909 (v4: 0.926).
 
+## How the v6 changes were chosen (honest holdout)
+
+The v5 audit found three classes of defect: a full-close accounting bug
+(ceil pct vs. internal quantity), intra-step partial-mark accounting
+(peak/gate reading mid-step equity), and holdout contamination (v5's
+grid maximized P(>1.05) over all 480 paths and filtered on the same
+"fresh" block it reported, biasing 0.087/0.9087 upward). v6 fixes the
+accounting defects unconditionally and re-runs selection honestly:
+parameters are chosen on 240 tuning paths only, and a separate untouched
+240-path holdout (different seed bases, never used in any selection) is
+reported for acceptance (worst ≥ 0.88). v5 re-measured honestly on that
+holdout: P(>1.05) 0.075, trend_up median 1.106, worst 0.903 — the
+contamination was real but mild.
+
+Two audit-prescribed levers were grid-tested:
+
+- **Trend-verified early equity re-anchor** (re-anchor before 72 flat
+  steps only with cooldown expired, vol ≤ 0.45%, confirmed uptrend,
+  spread ≥ 0.4%, trailing-24 ≥ +1.5% at a new 24-candle high): **rejected
+  on evidence**. Holdout worst fell to 0.835 and crash_recover median
+  *dropped* (0.978 vs 0.984) — the stabilization proof still fires
+  inside ongoing crashes. A tightened variant (≥24 flat steps, vol ≤
+  0.35%, trailing ≥ +2%) breached worse (0.822). The blind 72-step timer
+  stays.
+- **Leader concentration** (top-spread asset to 70%): accepted only with
+  a 2× spread qualifier. Unqualified 70% churned (dev: 25 trades,
+  breaker tripped) and its tuning gain did not replicate on the holdout
+  (P 0.071 vs v5's 0.075). With spread ≥ 0.8% required, tuning P(>1.05)
+  0.087 and holdout P 0.087 both beat v5's honest 0.079/0.075, holdout
+  worst 0.895, crash_recover 0.984.
+
+A dev-trade audit explained v5's 0.9722 on the alt-up dev window: the
+move concentrated in the last ~40 steps; trend_off covered 393 of 864
+asset-steps and the equity gate 254, so the bot entered at step 262 of
+288 and captured only the tail, giving back gains into the close. The
+gate census is why the early re-anchor was tested first — and why its
+rejection is reported rather than tuned around: on synthetic crash
+paths the gate's patience is worth more than the dev window's tail.
+
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v5 (this bot)** | 0.991088 | 1.910% | **0.972157** | 12 |
+| **v6 (this bot)** | 0.990865 | 1.933% | **0.971711** | 11 |
+| v5 (superseded) | 0.991088 | 1.910% | 0.972157 | 12 |
 | v4 (superseded) | 0.987341 | 1.369% | 0.973828 | 14 |
 | v3 (superseded) | 1.029720 | 1.472% | 1.014563 | 9 |
 | v2 (superseded) | 1.045920 | 1.464% | 1.030609 | 15 |
@@ -178,5 +249,5 @@ table and per-regime numbers: results.md.
 The dev window is one path, and every version's dev score is partly an
 accident of where its protections happened to fire on it (v2's and v3's
 dev scores were both flattered by lockouts that never fired there — see
-results.md ablations). v5 was selected on 480 synthetic paths plus
-folds, not on dev. Full numbers: results.md.
+results.md ablations). v6 was selected on 240 tuning paths and accepted
+on a separate untouched holdout, not on dev. Full numbers: results.md.

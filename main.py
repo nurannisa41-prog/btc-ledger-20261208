@@ -1,14 +1,38 @@
-"""BTC Ledger bot v5: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v6: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v5 is the convexity pass for a ~6,800-entry Top-50 tournament: exposure cap
-95% (strong-trend size 50%), breaker widened to 2.0% and evaluated on the
-current candle's close equity, trend test live after 24 closes. Parameters
-were grid-selected to maximize P(score > 1.05) + trend_up median subject to
-fresh-seed worst >= 0.88 (see STRATEGY.md for the grid table). The equity
-gate's 72-step flat re-anchor is kept: 16/24/48-step variants and a
-recovery-bypass variant all breached the fresh-worst floor in the grid.
+v6 keeps v5's convexity parameters (cap 95%, strong size 50%, breaker 2.0%
+on current-close equity, trend live after 24 closes) and fixes the defects
+an independent audit found in v5:
+
+  - Full closes emit pct=100. The ledger clamps an excess sell pct to the
+    whole position, so a full close liquidates exactly the position even
+    when the asset gaps up between the decision close and the fill open.
+    (v5's ceil(cur_pct) could leave real-ledger dust while the bot's
+    internal quantity read zero.)
+  - Peak and equity-gate accounting run on complete-step equity only
+    (snapshotted at step start, after every asset's previous-step fill is
+    known). The breaker test itself stays live on the current close.
+  - Buys and partial sells are deferred one step while another asset has
+    an unapplied pending fill from the previous step. The ledger fills
+    pending orders at step start; the bot learns other assets' opens only
+    when their candles arrive, so sizing an order in that window would
+    use equity the ledger does not have and desync the bot's replica.
+    Full closes (pct=100) are equity-independent and never deferred.
+  - Leader concentration: the single highest-spread qualifying asset
+    whose EMA spread is at least twice the strong threshold may size to
+    70% within the 95% cap, so a one-asset breakout does not need a
+    second alt trending in parallel to use the cap. (Unqualified 70%
+    concentration and a trend-verified early equity re-anchor were both
+    grid-tested and rejected: the re-anchor breached the worst-path
+    floor in every tested form, including a tightened variant, because
+    stabilization proofs still fire inside ongoing crashes.)
+
+Parameters were selected on 240 tuning paths only (maximize P(score >
+1.05) + trend_up median) and validated on a separate untouched 240-path
+holdout (see STRATEGY.md); v5's selection had reused its fresh block in
+the objective, so v6 re-measures everything honestly.
 
 Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Per asset, a sleeve position is held only in a confirmed slow uptrend:
@@ -104,6 +128,12 @@ DD_BREAK_PCT = 2.0
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
+EQ_EARLY_REANCHOR = 0
+EQ_EARLY_VOL_MAX = 0.0045
+EQ_EARLY_TRAIL_MIN = 0.015
+EQ_EARLY_MIN_FLAT = 0
+LEADER_PCT = 70
+LEADER_SPREAD_MULT = 2.0
 FORCE_STEP = 250
 FORCE_RETRY_STEPS = 3
 MIN_PCT = 20
@@ -222,6 +252,7 @@ class Bot:
         self.current_t = 0
         self.peak = PBTC_PER_BTC
         self.last_equity = PBTC_PER_BTC
+        self.step_equity = PBTC_PER_BTC
         self.eq_ema = None
         self.flat_steps = 0
         self.flat_until = -1
@@ -267,15 +298,17 @@ class Bot:
             return None
         st = self.assets[asset]
         if target_pct <= 0:
-            # Full close: sell the entire position exactly. A rounded pct
-            # would strand sub-0.5% dust (qty > 0 forever), which defeats
-            # the flat-book equity re-anchor and keeps trailing stops
-            # armed on a phantom position. pct rounds up so the replay
-            # also liquidates the whole position.
+            # Full close: sell the entire position exactly. pct=100 makes
+            # the ledger clamp the sell to the whole position (its sell
+            # quantity is min(floor(equity*pct/100 * QTY / close), qty)),
+            # so the close liquidates everything even if the asset gaps
+            # up between the decision close and the fill open. A
+            # ceil(cur_pct) pct can liquidate less than the position and
+            # strand real-ledger dust while the internal quantity reads
+            # zero, desyncing every later sizing decision.
             if self.qty[asset] <= 0:
                 return None
-            cur_pct = self.weight_pct(asset)
-            pct = max(MIN_PCT, min(MAX_PCT, math.ceil(cur_pct)))
+            pct = MAX_PCT
             st.pending_side = "sell"
             st.pending_amount = self.qty[asset]
             st.pending_t = self.current_t
@@ -317,12 +350,21 @@ class Bot:
 
     def emit_q(self, asset, target_pct):
         """Quantized emitter: trade only on >=19% adjustments, full closes,
-        or fresh >=20% entries (the 20% minimum trade churns smaller moves)."""
+        or fresh >=20% entries (the 20% minimum trade churns smaller moves).
+
+        Buys and partial sells are deferred while another asset's
+        previous-step fill is still unapplied: their quantities derive
+        from equity, and the ledger's equity already includes that fill
+        at an open this bot has not seen. Full closes emit pct=100,
+        which the ledger clamps to the whole position regardless of
+        equity, so they are never deferred."""
         cur = self.weight_pct(asset)
         if target_pct <= 0:
             if cur > 0:
                 d = self.order_to_pct(asset, 0)
                 return d if d is not None else HOLD
+            return HOLD
+        if self._stale_pending(asset):
             return HOLD
         if cur == 0.0:
             if target_pct >= MIN_PCT:
@@ -371,9 +413,14 @@ class Bot:
             if st.pending_side is not None and step > st.pending_step + 1:
                 st.pending_side = None
                 st.pending_amount = 0
-        if self.last_equity > self.peak:
-            self.peak = self.last_equity
-        e = self.last_equity
+        # Complete-step equity snapshot: last_equity here is the previous
+        # step's closing equity with every asset marked. Peak and the
+        # equity gate read only this snapshot, never the partially-marked
+        # equity of a step still in progress.
+        self.step_equity = self.last_equity
+        if self.step_equity > self.peak:
+            self.peak = self.step_equity
+        e = self.step_equity
         self.eq_ema = e if self.eq_ema is None else e * EQ_EMA_ALPHA + self.eq_ema * (1 - EQ_EMA_ALPHA)
         # Equity-gate re-anchor: while flat, eq_ema decays toward equity
         # from above and stays fractionally above it forever, which would
@@ -387,6 +434,13 @@ class Bot:
             if self.flat_steps >= EQ_REANCHOR_STEPS:
                 self.eq_ema = e
                 self.flat_steps = 0
+            elif (EQ_EARLY_REANCHOR and step > self.flat_until
+                    and self.flat_steps >= EQ_EARLY_MIN_FLAT and self._stabilized()):
+                # Trend-verified early re-anchor: the blind timer alone
+                # walks back into ongoing crashes, so early re-entry
+                # needs the market to prove stabilization first.
+                self.eq_ema = e
+                self.flat_steps = 0
         else:
             self.flat_steps = 0
         if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
@@ -397,14 +451,36 @@ class Bot:
             self.peak = e
             self.peak_reanchored = True
 
+    def _stabilized(self):
+        """Market-stabilization proof for the early equity re-anchor: some
+        asset is in a confirmed uptrend with a strong EMA spread, low
+        volatility, a trailing 24-step return of at least +1.5%, and a
+        close at a new 24-candle high."""
+        for a in ASSETS:
+            st = self.assets[a]
+            if not st.trend_on or len(st.closes) < 25:
+                continue
+            v = st.vol()
+            if v is None or v > EQ_EARLY_VOL_MAX:
+                continue
+            spread = (st.ema_fast - st.ema_slow) / st.closes[-1]
+            if spread < STRONG_SPREAD:
+                continue
+            tr24 = st.trail_ret(24)
+            if tr24 is None or tr24 < EQ_EARLY_TRAIL_MIN:
+                continue
+            if st.closes[-1] >= max(st.closes[-24:]):
+                return True
+        return False
+
     def _breaker_check(self, step):
         """Circuit breaker on the current candle's close equity. Called
         after the close is booked (not from the pre-fill step-start
         snapshot), so a breach visible at this close liquidates at the
-        next open instead of one step later."""
+        next open instead of one step later. The peak it tests against
+        updates only on complete-step equity (on_step_start), so a
+        partially-marked mid-step equity cannot inflate the peak."""
         e = self.last_equity
-        if e > self.peak:
-            self.peak = e
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
             if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
@@ -414,7 +490,38 @@ class Bot:
                     self.assets[a].dip = False
 
     def gated(self):
-        return self.eq_ema is not None and self.last_equity < self.eq_ema
+        # Complete-step equity only: a mid-step partial mark (some assets
+        # at this step's close, others at the previous) must not flip
+        # the gate for assets processed later in the same step.
+        return self.eq_ema is not None and self.step_equity < self.eq_ema
+
+    def _stale_pending(self, asset):
+        """True while another asset has a pending order from a previous
+        step whose fill this bot has not applied yet. The ledger fills
+        it at this step's open, which the bot learns only when that
+        asset's candle arrives; sizing a buy or partial sell before
+        then would use equity the ledger does not have."""
+        for a in ASSETS:
+            if a == asset:
+                continue
+            st = self.assets[a]
+            if st.pending_side is not None and st.pending_step < self.step:
+                return True
+        return False
+
+    def _is_leader(self, asset, spread):
+        """True when this asset has the largest EMA spread among assets
+        in a confirmed uptrend (ties broken by universe order)."""
+        for a in ASSETS:
+            if a == asset:
+                continue
+            st = self.assets[a]
+            if not st.trend_on or not st.closes or st.ema_fast is None:
+                continue
+            other = (st.ema_fast - st.ema_slow) / st.closes[-1]
+            if other > spread or (other == spread and ASSETS.index(a) < ASSETS.index(asset)):
+                return False
+        return True
 
     def target_pct(self, step, asset):
         st = self.assets[asset]
@@ -444,6 +551,12 @@ class Bot:
             spread = (st.ema_fast - st.ema_slow) / st.closes[-1]
             if spread >= STRONG_SPREAD:
                 t = STRONG_PCT
+                if (LEADER_PCT > STRONG_PCT and spread >= STRONG_SPREAD * LEADER_SPREAD_MULT
+                        and self._is_leader(asset, spread)):
+                    # Leader concentration: the single strongest-spread
+                    # asset may use more of the cap, so a one-asset
+                    # breakout is not starved waiting for a second alt.
+                    t = LEADER_PCT
         if vol_capped:
             t = min(t, BASE_PCT)
         mu, sd = st.mu_sd()

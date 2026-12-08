@@ -1,19 +1,81 @@
-# Results — v5 vs v4 vs v3 vs v2 vs v1 vs baselines (exact integer backtester)
+# Results — v6 vs v5 vs v4 vs v3 vs v2 vs v1 vs baselines (exact integer backtester)
 
 Backtester validated against kit grade-local: momentum baseline score
 620892344722 pBTC, final 787967223127, DD 212032 ppm, 440 trades — identical
-to the kit's own grading. All v5 numbers below are the shipped `main.py`
-run as a subprocess through the exact engine, not a research proxy. Kit
-grade-local (process driver, worktree) on the shipped bot: score
-972157185546 pBTC, final 991088233361, worst drawdown 19101 ppm, 12 trades,
-0 of 864 decisions rejected, L1 regrade reproduced byte for byte —
-identical to the backtester's dev-window line.
+to the kit's own grading. All numbers below are the shipped `main.py` run
+through the exact engine, not a research proxy. Kit grade-local (process
+driver) on the shipped v6 bot: score 971711091606 pBTC, final 990865426289,
+worst drawdown 19330 ppm, 11 trades, 0 of 864 decisions rejected, L1
+regrade reproduced byte for byte — identical to the backtester's
+dev-window line. (v5 grade-local: 972157185546, final 991088233361,
+19101 ppm, 12 trades.)
+
+## v6 selection: tuning vs untouched holdout (honest protocol)
+
+v5's grid selected parameters by maximizing P(score > 1.05) over all 480
+synthetic paths while filtering on the same "fresh" block it reported —
+holdout contamination that biased its 0.087 / 0.9087 upward. v6 selects
+on the 240 tuning paths only (maximize P(>1.05) + trend_up median) and
+accepts on a separate untouched 240-path holdout (new seed bases, never
+used in any selection; acceptance: worst ≥ 0.88). The v5 "fresh" block
+is reported as a secondary holdout. Suites: 5 synthetic regimes + 6 harsh
+kinds + bootstrap of dev returns, 20 paths each per block.
+
+| variant | dev | fold worst | tune P(>1.05) | tune trend_up | tune worst | holdout P(>1.05) | holdout trend_up | holdout worst | holdout median |
+|---|---|---|---|---|---|---|---|---|---|
+| v5 (honest re-measure) | 0.9722 | 0.9905 | 0.079 | 1.1016 | 0.8896 | 0.075 | 1.1062 | 0.9030 | 0.9709 |
+| v6 Fix1 only (accounting) | 0.9749 | 0.9769 | 0.075 | 1.0952 | 0.8822 | 0.083 | 1.1058 | 0.9030 | 0.9703 |
+| v6 Fix1 + early re-anchor | 1.0142 | 0.9769 | 0.071 | 1.0997 | 0.8339 | 0.087 | 1.1089 | **0.8349 ✗** | 0.9680 |
+| v6 Fix1 + leader 70% | 0.9717 | 0.9695 | 0.083 | 1.1021 | 0.8856 | 0.071 | 1.1050 | 0.8920 | 0.9645 |
+| v6 Fix1 + leader 70% + early re-anchor | 0.9601 | 0.9695 | 0.087 | 1.1023 | 0.8375 | 0.087 | 1.1093 | **0.8322 ✗** | 0.9630 |
+| v6 Fix1 + leader 70% + tightened re-anchor | 0.9515 | 0.9695 | 0.083 | 1.1026 | 0.8348 | 0.075 | 1.1093 | **0.8223 ✗** | 0.9633 |
+| **v6 shipped: Fix1 + leader 70% @ spread ≥0.8%** | **0.9717** | **0.9711** | **0.087** | **1.0993** | **0.8792** | **0.087** | **1.1005** | **0.8950** | **0.9664** |
+
+Findings:
+
+- **Fix1 (accounting) is free.** pct=100 full closes, complete-step
+  peak/gate accounting, and stale-pending deferral change no parameter;
+  holdout worst identical to v5 (0.9030), holdout P slightly better
+  (0.083 vs 0.075). A lockstep parity test (bot internal btc/qty vs the
+  exact engine after every step) passes on dev and synthetic paths; v5
+  desynced on dev itself from step 278 (a partial sell sized on equity
+  that excluded a same-step fill).
+- **The trend-verified early re-anchor fails in every form.** It lifts
+  dev (1.0142) and holdout P, but holdout worst breaches the 0.88 floor
+  (0.835; tightened 0.822) and crash_recover median *falls* (0.978 vs
+  0.984): stabilization proofs fire inside ongoing crashes. Rejected;
+  the blind 72-step timer stays.
+- **Leader concentration needs the 2× spread qualifier.** Unqualified
+  70% churns (25 dev trades, breaker tripped, dev DD 4.0%) and its
+  tuning gain does not replicate (holdout P 0.071). Requiring spread ≥
+  0.8% (2× the strong threshold) for the 70% size: tuning P 0.087,
+  holdout P 0.087 — both above v5's honest 0.079/0.075 — holdout worst
+  0.895, crash_recover 0.9841. Shipped.
+- **Dev-trade audit (why v5 scored 0.9722 in a +7.8% alt-up window):**
+  the move concentrated in the last ~40 steps. Gate census over 864
+  asset-steps: trend_off 393, equity-gated 254, trail < +0.5% 97,
+  cold-start 72, eligible 43. The bot entered at step 262/288 (ETH 50% +
+  SOL 45%) and captured only the tail. The equity gate is the binding
+  friction on this path — and the synthetic suites price its patience
+  higher (see re-anchor rejection above).
+
+v6 holdout per-regime medians: trend_up 1.1005, mixed 1.0062,
+crash_recover 0.9841, trend_down 0.9701, vol2_down 0.9714, bootstrap
+0.9663, slow_bleed 0.9639, vol2 0.9630, pump_dump 0.9626, chop 0.9569,
+gap_crash 0.9421, whipsaw 0.9303.
+
+Verification (all PASS): determinism byte-identical (15648 bytes);
+lockout, activity, dust, stale-best regressions; lockstep parity on dev
++ trend_up/chop/crash_recover/gap_crash/whipsaw/pump_dump; full-close
+upward-gap regression (pct=100 liquidates exactly, zero dust); kit
+grade-local 0/864 rejected, L1 byte-identical.
 
 ## Full dev window (288 steps)
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v5 (shipped)** | 0.991088 | 1.910% | **0.972157** | 12 |
+| **v6 (shipped)** | 0.990865 | 1.933% | **0.971711** | 11 |
+| v5 (superseded) | 0.991088 | 1.910% | 0.972157 | 12 |
 | v4 (superseded) | 0.987341 | 1.369% | 0.973828 | 14 |
 | v3 (superseded) | 1.029720 | 1.472% | 1.014563 | 9 |
 | v2 (superseded) | 1.045920 | 1.464% | 1.030609 | 15 |
