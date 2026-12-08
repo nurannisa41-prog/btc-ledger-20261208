@@ -1,8 +1,14 @@
-"""BTC Ledger bot v8: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v9: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v8 repairs two state-machine regressions an independent audit found in
+v9 applies the v8 audit's fixes: both equity re-anchors now require
+equity below eq_ema (a profitable exit no longer snaps eq_ema up and
+erases the gate's profit cushion), the unreachable complete-step
+breaker sweep is removed (a step-only breaker mode and a
+profit-tiered breaker width were grid-priced against the per-candle
+check and rejected on tail cost). v8 repaired two state-machine regressions an
+independent audit found in
 v7's complete-step breaker sweep. First, the sweep ran before the
 post-cooldown peak re-anchor and re-fired on the stale peak every step
 after cooldown expiry, pushing the cooldown forward forever: after any
@@ -18,7 +24,10 @@ re-anchor fire only for exits recorded below 0.8% drawdown, after at
 least 4 flat steps, and never within 72 steps of a breaker event whose
 realized drawdown reached 1.0%. v7's numbers are void (lockout-
 confounded); v8 was selected on 240 tuning paths and accepted on a
-brand-new untouched 240-path holdout. v7's fixes over v6 (kept):
+brand-new untouched 240-path holdout. v9 keeps v8's repairs and
+adds the fixes below, tightens the fast re-anchor's exit-drawdown
+bound to 0.5% (dev churn 22 -> 15 trades at equal tail), and keeps
+v6's fixes over v5:
 
   - Full closes emit pct=100. The ledger clamps an excess sell pct to the
     whole position, so a full close liquidates exactly the position even
@@ -58,7 +67,7 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     window; the trailing-return window adapts to the closes available
     (min 16).
     Base size 20% of holdings; 50% when the EMA spread exceeds 0.4% of
-    price (strong trend); 70% for the single qualified leader asset and
+    price (strong trend); 70% for the single qualified leader asset
     (see leader concentration below).
   - Trend hysteresis: the sleeve turns on only after the raw trend test
     passes on 2 consecutive candles of that asset, and turns off only
@@ -82,7 +91,7 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     lock out re-entry forever after a small realized loss. A fast
     re-anchor shortens that wait only after a non-breaker exit: the
     exit's drawdown from peak, recorded when the book went flat, must
-    be under 0.8%, at least 4 flat steps must have passed, and no
+    be under 0.5%, at least 4 flat steps must have passed, and no
     breaker event with realized drawdown >= 1.0% may sit within the
     last 72 steps, so the fast path can never shorten the post-crash
     shield. Full closes sell the entire position exactly, so no
@@ -94,7 +103,10 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Trailing stop: a position closes if price falls 4% from its peak close
     since entry, with a 24-step re-entry cooldown for that asset.
   - Circuit breaker: if total holdings fall 2.0% below their peak,
-    everything is sold and nothing opens for 16 steps. The breaker is
+    everything is sold and nothing opens for 16 steps. (A
+    profit-tiered wider width above +3% peak and a step-only
+    breaker evaluation were both grid-tested and rejected: each
+    cost tuning tail probability.) The breaker is
     evaluated on the current candle's close equity (after the close is
     booked), not on a pre-fill snapshot from the previous step, so the
     liquidation decision uses the freshest data the ledger allows; the
@@ -147,12 +159,15 @@ VOL_N = 24
 TRAIL_STOP = 0.04
 TRAIL_COOLDOWN = 24
 DD_BREAK_PCT = 2.0
+DD_BREAK_HI_PCT = 2.0
+DD_TIER_PEAK = 1.03
+BREAKER_STEP_ONLY = 0
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
 EQ_FAST_REANCHOR = 1
 EQ_FAST_MIN_FLAT = 4
-EQ_FAST_MAX_EXIT_DD = 0.8
+EQ_FAST_MAX_EXIT_DD = 0.5
 EQ_SHIELD_DD = 1.0
 LEADER_PCT = 70
 LEADER_SPREAD_MULT = 2.0
@@ -476,15 +491,23 @@ class Bot:
         if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
             self.peak = e
             self.peak_reanchored = True
-        # Complete-step breaker sweep: the live per-candle check can
-        # miss an asset processed before the breach became visible in
-        # a later asset's close; re-test the breaker once per step on
-        # complete-step equity so no asset keeps a 2-step exit lag.
-        if self.peak > 0 and step > self.flat_until:
+        # Complete-step breaker evaluation (BREAKER_STEP_ONLY mode):
+        # test the breaker once per step on complete-step equity
+        # instead of per candle. The per-candle check below already
+        # evaluated this same closing equity at the end of the
+        # previous step, so in per-candle mode a step-start re-test
+        # can never fire (v8 shipped such a dead sweep; removed).
+        # Step-only mode trades one step of liquidation latency for
+        # freedom from partial-mark mid-step trips; grid-priced.
+        if BREAKER_STEP_ONLY and self.peak > 0 and step > self.flat_until:
             dd_pct = (self.peak - e) * 100.0 / self.peak
-            if dd_pct >= DD_BREAK_PCT:
+            if dd_pct >= self._dd_threshold():
                 self._fire_breaker(step, dd_pct)
-        # Equity-gate re-anchor: while flat, eq_ema decays toward equity
+        # Equity-gate re-anchor: both paths require e < eq_ema -- a
+        # re-anchor only clears a below-EMA lockout; snapping eq_ema UP
+        # to equity after a profitable exit would erase the accumulated
+        # profit cushion and let the next trade's fee flip the gate.
+        # While flat, eq_ema decays toward equity
         # from above and stays fractionally above it forever, which would
         # lock out re-entry after any small realized loss. After
         # EQ_REANCHOR_STEPS flat steps the gate re-anchors to current
@@ -496,11 +519,11 @@ class Bot:
         # shield is not negotiable.
         if flat_now:
             self.flat_steps += 1
-            if self.flat_steps >= EQ_REANCHOR_STEPS:
+            if self.flat_steps >= EQ_REANCHOR_STEPS and e < self.eq_ema:
                 self.eq_ema = e
                 self.flat_steps = 0
                 self.exit_dd = None
-            elif (EQ_FAST_REANCHOR and step > self.flat_until
+            elif (EQ_FAST_REANCHOR and e < self.eq_ema and step > self.flat_until
                     and self.flat_steps >= EQ_FAST_MIN_FLAT
                     and self.exit_dd is not None
                     and self.exit_dd < EQ_FAST_MAX_EXIT_DD
@@ -521,6 +544,15 @@ class Bot:
         for a in ASSETS:
             self.assets[a].dip = False
 
+    def _dd_threshold(self):
+        # Profit-tiered breaker width: from par the 2.0% width guards
+        # the crash floor; once the peak is >= 3% above par, a wider
+        # width keeps ordinary alt pullbacks from shaking out a
+        # strong mid-window rally before its final leg.
+        if self.peak >= DD_TIER_PEAK * PBTC_PER_BTC:
+            return DD_BREAK_HI_PCT
+        return DD_BREAK_PCT
+
     def _breaker_check(self, step):
         """Circuit breaker on the current candle's close equity. Called
         after the close is booked (not from the pre-fill step-start
@@ -528,10 +560,12 @@ class Bot:
         next open instead of one step later. The peak it tests against
         updates only on complete-step equity (on_step_start), so a
         partially-marked mid-step equity cannot inflate the peak."""
+        if BREAKER_STEP_ONLY:
+            return
         e = self.last_equity
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
-            if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
+            if dd_pct >= self._dd_threshold() and step > self.flat_until:
                 self._fire_breaker(step, dd_pct)
 
     def gated(self):
@@ -585,7 +619,6 @@ class Bot:
                 best, best_sp = a, spreads[a]
         self.leader_asset = best if (best_sp is not None
                                      and best_sp >= STRONG_SPREAD * LEADER_SPREAD_MULT) else None
-        pass
 
     def _is_leader(self, asset):
         return self.leader_asset == asset

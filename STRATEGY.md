@@ -1,4 +1,4 @@
-# Strategy v8 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v9 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
 
 ## How the bot decides
 
@@ -35,7 +35,20 @@ and the cross-asset crash brake both fail (no tail lift; solo85
 breaches the worst-path floor) and are removed. Selection ran on 240
 tuning paths, accepted on a brand-new untouched 240-path holdout
 (worst 0.889, P(>1.05) 0.087 on both blocks, trend_up 1.095; see
-results.md). v7's numbers are void.
+results.md). v7's numbers are void. Version 9 applies the v8 audit's
+fixes: both equity re-anchors require equity below eq_ema (v8's
+unguarded fast re-anchor snapped eq_ema up after profitable exits,
+erasing the gate's profit cushion), the unreachable complete-step
+breaker sweep is removed (a step-only breaker mode was grid-priced
+and rejected: tuning P(>1.05) 0.087 -> 0.075), and the fast
+re-anchor's exit-drawdown bound tightens 0.8% -> 0.5% (dev churn
+22 -> 15 trades at equal tuning tail). A profit-tiered breaker width
+(2.5%/3.0% above +3% peak) and a faster 16-close warmup were
+grid-tested and rejected on tail cost. On the fresh 51000-series
+holdout v9 matches v8's tail (P 0.075 both) and worst (0.8824 both)
+with a higher median (0.9663 vs 0.9659); neither reaches the
+41000-block anchors (0.087/1.09) on this harder block. See
+results.md.
 
 Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
 

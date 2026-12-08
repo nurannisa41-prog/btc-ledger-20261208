@@ -4,7 +4,7 @@ Entrypoint: `main.py` (Python 3.13, standard library only). Reads one JSON
 candle per line on stdin, writes one decision per line on stdout, per
 agent-fun/btc-ledger/v1. Deterministic; no network, clock, or file access.
 
-Strategy v8: quantized slow-trend sleeve (20%/50%, 70% for the
+Strategy v9: quantized slow-trend sleeve (20%/50%, 70% for the
 largest-spread asset at ≥0.8% spread) with trend hysteresis, dip overlay,
 pending-aware 95% total-exposure cap, equity gate with flat re-anchor,
 directional vol gate, trailing stops, a 2.0% drawdown circuit breaker
@@ -15,16 +15,18 @@ the bot's ledger replica never desyncs, and a fill-counted activity
 guarantee with retries that only picks assets still producing candles —
 see `STRATEGY.md`. Backtest evidence: `results.md`.
 
-Dev-window score (exact integer backtester, validated against kit
-grade-local): 0.966746 BTC (final 0.989413, worst drawdown 2.291%, 22
-trades), versus the momentum baseline's 0.620892. v8 repairs two
-state-machine regressions found in v7 (a permanent breaker lockout
-that voided v7's grid, and a fast re-anchor that collapsed the
-72-step post-crash shield); parameters were selected on 240 tuning
-paths only and accepted on a brand-new untouched 240-path holdout
-(P(score > 1.05) 0.087 on both blocks, trend_up median 1.095, worst
-0.889). An 85% solo tier and a cross-asset crash brake were
-grid-tested unconfounded and rejected. See `results.md`.
+Dev-window score (kit grade-local, process driver): 959233627561
+pBTC (final 981015270809, worst drawdown 2.220%, 15 trades, 0 of 864
+decisions rejected, L1 regrade byte-identical), versus the momentum
+baseline's 0.620892. v9 guards both equity re-anchors with
+equity < eq_ema (no profit-cushion erasure), removes v8's
+unreachable breaker sweep, and tightens the fast re-anchor bound to
+0.5% exit drawdown (dev churn 22 -> 15 trades). Parameters were
+selected on 240 tuning paths and validated on a fresh untouched
+51000-series holdout against a same-block v8 baseline (P(score >
+1.05) 0.075 both, worst 0.8824 both, median 0.9663 vs 0.9659). A
+profit-tiered breaker, step-only breaker evaluation, and a faster
+warmup were grid-tested and rejected. See `results.md`.
 
 Local verification: `python3 test_main.py` feeds the dev window through
 `main.py` twice, byte-compares the outputs, and scores the decisions with
