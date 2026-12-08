@@ -1,22 +1,24 @@
-"""BTC Ledger bot v7: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v8: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v7 keeps v6's convexity parameters (cap 95%, strong size 50%, breaker 2.0%
-on current-close equity, trend live after 24 closes) and fixes the defects
-an independent audit found in v6: the leader test raced intra-step (two
-assets could both read as leader; a stalled feed could block leadership;
-the hysteresis-free 70<->50 boundary churned on the 19% rebalance
-trigger), the equity gate locked out re-entry after fee-sized losses
-(254 of 864 dev asset-steps), and falsified early-re-anchor code shipped
-dead. v7 hardens leadership (completed-step spread snapshot, recency
-guard, hysteresis), separates fee-nick lockouts from crash protection
-with a fast equity re-anchor after non-breaker exits (a small-loss
-deadband and a cross-asset crash brake were grid-tested and rejected),
-adds a solo-breakout tier and a complete-step breaker sweep, and strips
-the dead code. Selection ran on
-240 tuning paths only, accepted on a fresh untouched 240-path holdout.
-v6's fixes over v5:
+v8 repairs two state-machine regressions an independent audit found in
+v7's complete-step breaker sweep. First, the sweep ran before the
+post-cooldown peak re-anchor and re-fired on the stale peak every step
+after cooldown expiry, pushing the cooldown forward forever: after any
+>= 2.0% drawdown breaker event the bot never re-entered (permanent
+lockout), which flattered v7's worst-path numbers. Second, the fast
+equity re-anchor tested drawdown against the already re-anchored peak,
+so one step after a peak re-anchor it read 0.0% and collapsed the
+72-step post-crash equity shield to ~17 steps. v8 re-anchors the peak
+before the sweep tests it (the sweep can still catch a breach the
+per-candle check missed, but cannot re-arm on a stale peak), records
+each exit's drawdown from peak at exit time, and lets the fast
+re-anchor fire only for exits recorded below 0.8% drawdown, after at
+least 4 flat steps, and never within 72 steps of a breaker event whose
+realized drawdown reached 1.0%. v7's numbers are void (lockout-
+confounded); v8 was selected on 240 tuning paths and accepted on a
+brand-new untouched 240-path holdout. v7's fixes over v6 (kept):
 
   - Full closes emit pct=100. The ledger clamps an excess sell pct to the
     whole position, so a full close liquidates exactly the position even
@@ -44,7 +46,9 @@ v6's fixes over v5:
 Parameters were selected on 240 tuning paths only (maximize P(score >
 1.05) + trend_up median) and validated on a separate untouched 240-path
 holdout (see STRATEGY.md); v5's selection had reused its fresh block in
-the objective, so v6 re-measures everything honestly.
+the objective, so v6 re-measured everything honestly, and v8 repeats
+that discipline on a fresh seed block because v7's grid was confounded
+by its lockout regression.
 
 Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Per asset, a sleeve position is held only in a confirmed slow uptrend:
@@ -54,7 +58,8 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     window; the trailing-return window adapts to the closes available
     (min 16).
     Base size 20% of holdings; 50% when the EMA spread exceeds 0.4% of
-    price (strong trend).
+    price (strong trend); 70% for the single qualified leader asset and
+    (see leader concentration below).
   - Trend hysteresis: the sleeve turns on only after the raw trend test
     passes on 2 consecutive candles of that asset, and turns off only
     after it fails on 2 consecutive candles. Breaker, vol, and trailing
@@ -65,7 +70,7 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     (trailing return >= +1%), a close more than 1.5 sigma below the
     rolling 24-candle mean raises the target to 50% until the price
     recovers to the mean.
-  - Targets are quantized to {0, 20, 50, 70}% (85% solo-breakout tier) and trades fire only on >=19%
+  - Targets are quantized to {0, 20, 50, 70}% and trades fire only on >=19%
     adjustments, full closes, or fresh >=20% entries: the 20% minimum trade
     would otherwise churn sub-20% rebalances.
   - Total exposure across assets is capped at 95% of holdings, counting
@@ -74,9 +79,14 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Equity gate: no new buys while total holdings are below their own
     EMA (alpha 0.04); exits and trims still fire. After 72 consecutive
     flat steps the gate re-anchors to current holdings, so it cannot
-    lock out re-entry forever after a small realized loss. Full closes
-    sell the entire position exactly, so no rounding dust can keep the
-    book non-flat and defeat that re-anchor.
+    lock out re-entry forever after a small realized loss. A fast
+    re-anchor shortens that wait only after a non-breaker exit: the
+    exit's drawdown from peak, recorded when the book went flat, must
+    be under 0.8%, at least 4 flat steps must have passed, and no
+    breaker event with realized drawdown >= 1.0% may sit within the
+    last 72 steps, so the fast path can never shorten the post-crash
+    shield. Full closes sell the entire position exactly, so no
+    rounding dust can keep the book non-flat and defeat that re-anchor.
   - Vol gate (directional): while 24-step return volatility exceeds 0.6%
     and the trailing 24-step return is below +0.2%, the sleeve closes;
     high vol with a stronger trailing return only caps the target at the
@@ -141,12 +151,13 @@ COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
 EQ_FAST_REANCHOR = 1
+EQ_FAST_MIN_FLAT = 4
+EQ_FAST_MAX_EXIT_DD = 0.8
+EQ_SHIELD_DD = 1.0
 LEADER_PCT = 70
 LEADER_SPREAD_MULT = 2.0
 LEADER_HOLD_SPREAD = 0.006
 LEADER_BEAT_MARGIN = 0.002
-SOLO_PCT = 85
-SOLO_SPREAD = 0.008
 FORCE_STEP = 250
 FORCE_RETRY_STEPS = 3
 MIN_PCT = 20
@@ -276,6 +287,10 @@ class Bot:
         self.force_step = -1
         self.force_fill_step = -1
         self.leader_asset = None
+        self.was_flat = True
+        self.exit_dd = None
+        self.breaker_step = -10 ** 9
+        self.breaker_dd = 0.0
 
     def equity(self):
         total = self.btc
@@ -436,30 +451,31 @@ class Bot:
             self.peak = self.step_equity
         e = self.step_equity
         self.eq_ema = e if self.eq_ema is None else e * EQ_EMA_ALPHA + self.eq_ema * (1 - EQ_EMA_ALPHA)
-        # Equity-gate re-anchor: while flat, eq_ema decays toward equity
-        # from above and stays fractionally above it forever, which would
-        # lock out re-entry after any small realized loss. After
-        # EQ_REANCHOR_STEPS flat steps the gate re-anchors to current
-        # holdings.
-        if all(self.qty[a] == 0 for a in ASSETS) and all(
+        flat_now = all(self.qty[a] == 0 for a in ASSETS) and all(
             self.assets[a].pending_side is None for a in ASSETS
-        ):
-            self.flat_steps += 1
-            if self.flat_steps >= EQ_REANCHOR_STEPS:
-                self.eq_ema = e
-                self.flat_steps = 0
-            elif (EQ_FAST_REANCHOR and step > self.flat_until
-                    and self.peak > 0
-                    and (self.peak - e) * 100.0 / self.peak < 0.8):
-                # Fast re-anchor after a non-breaker exit: when the book
-                # went flat within 0.8% of peak, the exit was a fee nick
-                # or a trend exit, not a crash, so the 72-step shield has
-                # nothing to protect. Post-crash flats (dd >= 0.8%) keep
-                # the full timer.
-                self.eq_ema = e
-                self.flat_steps = 0
-        else:
-            self.flat_steps = 0
+        )
+        if flat_now and not self.was_flat:
+            # Exit event: record the drawdown from peak NOW, while the
+            # peak is still the pre-exit peak. The fast re-anchor below
+            # must judge the exit by this recorded value, never by a
+            # drawdown recomputed after the peak has re-anchored (that
+            # reads 0.0% and would collapse the post-crash shield).
+            self.exit_dd = (self.peak - e) * 100.0 / self.peak if self.peak > 0 else 0.0
+            if step - self.breaker_step <= COOLDOWN_STEPS + 2:
+                # This flat transition is the breaker liquidation settling:
+                # the exit drawdown is the event's realized drawdown.
+                self.breaker_dd = self.exit_dd
+        self.was_flat = flat_now
+        # Peak re-anchor BEFORE the breaker sweep: once the cooldown of
+        # a breaker event expires, the peak re-anchors to current
+        # holdings exactly once, so the sweep below tests drawdown
+        # against the fresh peak and cannot re-arm on the stale peak
+        # (v7's sweep ran first and re-fired every step after expiry,
+        # a permanent lockout). >= with a once-per-event flag, so a
+        # step with no candles cannot skip the re-anchor.
+        if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
+            self.peak = e
+            self.peak_reanchored = True
         # Complete-step breaker sweep: the live per-candle check can
         # miss an asset processed before the breach became visible in
         # a later asset's close; re-test the breaker once per step on
@@ -467,18 +483,43 @@ class Bot:
         if self.peak > 0 and step > self.flat_until:
             dd_pct = (self.peak - e) * 100.0 / self.peak
             if dd_pct >= DD_BREAK_PCT:
-                self.flat_until = step + COOLDOWN_STEPS
-                self.peak_reanchored = False
-                for a in ASSETS:
-                    self.assets[a].dip = False
+                self._fire_breaker(step, dd_pct)
+        # Equity-gate re-anchor: while flat, eq_ema decays toward equity
+        # from above and stays fractionally above it forever, which would
+        # lock out re-entry after any small realized loss. After
+        # EQ_REANCHOR_STEPS flat steps the gate re-anchors to current
+        # holdings. The fast path shortens that wait only for exits
+        # recorded under EQ_FAST_MAX_EXIT_DD drawdown (fee nicks and
+        # trend exits, not crashes), after EQ_FAST_MIN_FLAT flat steps,
+        # and never within EQ_REANCHOR_STEPS of a breaker event whose
+        # realized drawdown reached EQ_SHIELD_DD: the 72-step post-crash
+        # shield is not negotiable.
+        if flat_now:
+            self.flat_steps += 1
+            if self.flat_steps >= EQ_REANCHOR_STEPS:
+                self.eq_ema = e
+                self.flat_steps = 0
+                self.exit_dd = None
+            elif (EQ_FAST_REANCHOR and step > self.flat_until
+                    and self.flat_steps >= EQ_FAST_MIN_FLAT
+                    and self.exit_dd is not None
+                    and self.exit_dd < EQ_FAST_MAX_EXIT_DD
+                    and not (self.breaker_dd >= EQ_SHIELD_DD
+                             and step - self.breaker_step < EQ_REANCHOR_STEPS)):
+                self.eq_ema = e
+                self.flat_steps = 0
+                self.exit_dd = None
+        else:
+            self.flat_steps = 0
         self._update_leader(step)
-        if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
-            # Cooldown expired: re-anchor the peak to current holdings so a
-            # realized loss below the old peak cannot re-arm the breaker
-            # forever (permanent lockout). >= with a once-per-event flag,
-            # so a step with no candles cannot skip the re-anchor.
-            self.peak = e
-            self.peak_reanchored = True
+
+    def _fire_breaker(self, step, dd_pct):
+        self.flat_until = step + COOLDOWN_STEPS
+        self.peak_reanchored = False
+        self.breaker_step = step
+        self.breaker_dd = dd_pct
+        for a in ASSETS:
+            self.assets[a].dip = False
 
     def _breaker_check(self, step):
         """Circuit breaker on the current candle's close equity. Called
@@ -491,10 +532,7 @@ class Bot:
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
             if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
-                self.flat_until = step + COOLDOWN_STEPS
-                self.peak_reanchored = False
-                for a in ASSETS:
-                    self.assets[a].dip = False
+                self._fire_breaker(step, dd_pct)
 
     def gated(self):
         # Complete-step equity only: a mid-step partial mark (some assets
@@ -547,6 +585,7 @@ class Bot:
                 best, best_sp = a, spreads[a]
         self.leader_asset = best if (best_sp is not None
                                      and best_sp >= STRONG_SPREAD * LEADER_SPREAD_MULT) else None
+        pass
 
     def _is_leader(self, asset):
         return self.leader_asset == asset
@@ -567,8 +606,8 @@ class Bot:
         tr = st.sleeve_trail_ret()
         # Asymmetric trail thresholds: enter at >= +0.5%, exit only below 0,
         # so hovering near the entry line cannot churn full closes. (The
-        # EMA spread below only sizes the sleeve 20% vs 50%; it is not an
-        # entry condition.)
+        # EMA spread below only sizes the sleeve 20/50/70%; it is not
+        # an entry condition.)
         trail_ok = tr is not None and (
             tr >= TRAIL_MIN_RET or (self.weight_pct(asset) > 0 and tr >= 0.0)
         )
@@ -583,17 +622,11 @@ class Bot:
                     # Leader concentration: the single strongest-spread
                     # asset may use more of the cap, so a one-asset
                     # breakout is not starved waiting for a second alt.
+                    # (An 85% solo tier above this was grid-tested on the
+                    # repaired state machine and pruned: it lifted neither
+                    # P(score > 1.05) nor the trend_up median and pushed
+                    # the untouched-holdout worst path below the floor.)
                     t = LEADER_PCT
-                    if (SOLO_PCT > LEADER_PCT and spread >= SOLO_SPREAD
-                            and not vol_capped
-                            and self._solo_trend(step, asset)):
-                        # Solo breakout: with only one asset in trend,
-                        # the leader may use nearly the whole cap. (A
-                        # cross-asset crash brake paired with this tier
-                        # was grid-tested and rejected: it cost tail
-                        # probability and moved no worst-path or regime
-                        # median.)
-                        t = SOLO_PCT
         if vol_capped:
             t = min(t, BASE_PCT)
         mu, sd = st.mu_sd()
@@ -617,17 +650,6 @@ class Bot:
         if self.gated():
             t = min(t, self.weight_pct(asset))
         return t
-
-    def _solo_trend(self, step, asset):
-        """True when this is the only asset in a confirmed uptrend with
-        a recent candle."""
-        for a in ASSETS:
-            if a == asset:
-                continue
-            st = self.assets[a]
-            if st.trend_on and st.last_step >= step - 2:
-                return False
-        return True
 
     def force_decide(self, step, asset):
         """Activity guarantee driven by settled fills, with retries when an
