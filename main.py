@@ -1,15 +1,23 @@
-"""BTC Ledger bot v4: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v5: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
+
+v5 is the convexity pass for a ~6,800-entry Top-50 tournament: exposure cap
+95% (strong-trend size 50%), breaker widened to 2.0% and evaluated on the
+current candle's close equity, trend test live after 24 closes. Parameters
+were grid-selected to maximize P(score > 1.05) + trend_up median subject to
+fresh-seed worst >= 0.88 (see STRATEGY.md for the grid table). The equity
+gate's 72-step flat re-anchor is kept: 16/24/48-step variants and a
+recovery-bypass variant all breached the fresh-worst floor in the grid.
 
 Strategy (see STRATEGY.md for the full description and backtest evidence):
   - Per asset, a sleeve position is held only in a confirmed slow uptrend:
     EMA(16) above EMA(64), close at/above EMA(64), and trailing return
     above +0.5%. EMAs are bias-corrected weighted means, so the trend test
-    is live after 48 closes instead of waiting for a full 64-candle
+    is live after 24 closes instead of waiting for a full 64-candle
     window; the trailing-return window adapts to the closes available
-    (min 32).
-    Base size 20% of holdings; 40% when the EMA spread exceeds 0.4% of
+    (min 16).
+    Base size 20% of holdings; 50% when the EMA spread exceeds 0.4% of
     price (strong trend).
   - Trend hysteresis: the sleeve turns on only after the raw trend test
     passes on 2 consecutive candles of that asset, and turns off only
@@ -19,12 +27,12 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     until it falls below 0.
   - Dip overlay: while the sleeve is active in an established uptrend
     (trailing return >= +1%), a close more than 1.5 sigma below the
-    rolling 24-candle mean raises the target to 40% until the price
+    rolling 24-candle mean raises the target to 50% until the price
     recovers to the mean.
-  - Targets are quantized to {0, 20, 40}% and trades fire only on >=19%
+  - Targets are quantized to {0, 20, 50}% and trades fire only on >=19%
     adjustments, full closes, or fresh >=20% entries: the 20% minimum trade
     would otherwise churn sub-20% rebalances.
-  - Total exposure across assets is capped at 70% of holdings, counting
+  - Total exposure across assets is capped at 95% of holdings, counting
     pending (decided, not yet filled) orders toward the cap so same-step
     entries cannot stack past it.
   - Equity gate: no new buys while total holdings are below their own
@@ -39,8 +47,12 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     20% base instead of forcing an exit mid-rally.
   - Trailing stop: a position closes if price falls 4% from its peak close
     since entry, with a 24-step re-entry cooldown for that asset.
-  - Circuit breaker: if total holdings fall 1.2% below their peak,
-    everything is sold and nothing opens for 16 steps. When the cooldown
+  - Circuit breaker: if total holdings fall 2.0% below their peak,
+    everything is sold and nothing opens for 16 steps. The breaker is
+    evaluated on the current candle's close equity (after the close is
+    booked), not on a pre-fill snapshot from the previous step, so the
+    liquidation decision uses the freshest data the ledger allows; the
+    fill itself still lands at the next candle's open. When the cooldown
     expires the peak re-anchors to current holdings, so a realized loss
     cannot re-arm the breaker forever and lock the bot out of a recovery.
   - Activity guarantee: the bar needs at least one filled trade. Fills are
@@ -72,23 +84,23 @@ ASSETS = ("ETH", "SOL", "RAY")
 # and confirmed on fresh seeds; see STRATEGY.md).
 EMA_FAST = 16
 EMA_SLOW = 64
-TREND_MIN_CLOSES = 48
+TREND_MIN_CLOSES = 24
 TREND_CONFIRM = 2
 BASE_PCT = 20
-STRONG_PCT = 40
+STRONG_PCT = 50
 STRONG_SPREAD = 0.004
 TRAIL_MIN_RET = 0.005
 TRAIL_N = 48
-TRAIL_MIN_N = 32
+TRAIL_MIN_N = 16
 DIP_N = 24
 DIP_SIGMA = 1.5
-DIP_PCT = 40
-TOTAL_CAP_PCT = 70
+DIP_PCT = 50
+TOTAL_CAP_PCT = 95
 VOL_MAX = 0.006
 VOL_N = 24
 TRAIL_STOP = 0.04
 TRAIL_COOLDOWN = 24
-DD_BREAK_PCT = 1.2
+DD_BREAK_PCT = 2.0
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
@@ -384,6 +396,15 @@ class Bot:
             # so a step with no candles cannot skip the re-anchor.
             self.peak = e
             self.peak_reanchored = True
+
+    def _breaker_check(self, step):
+        """Circuit breaker on the current candle's close equity. Called
+        after the close is booked (not from the pre-fill step-start
+        snapshot), so a breach visible at this close liquidates at the
+        next open instead of one step later."""
+        e = self.last_equity
+        if e > self.peak:
+            self.peak = e
         if self.peak > 0:
             dd_pct = (self.peak - e) * 100.0 / self.peak
             if dd_pct >= DD_BREAK_PCT and step > self.flat_until:
@@ -411,7 +432,7 @@ class Bot:
         tr = st.sleeve_trail_ret()
         # Asymmetric trail thresholds: enter at >= +0.5%, exit only below 0,
         # so hovering near the entry line cannot churn full closes. (The
-        # EMA spread below only sizes the sleeve 20% vs 40%; it is not an
+        # EMA spread below only sizes the sleeve 20% vs 50%; it is not an
         # entry condition.)
         trail_ok = tr is not None and (
             tr >= TRAIL_MIN_RET or (self.weight_pct(asset) > 0 and tr >= 0.0)
@@ -529,6 +550,8 @@ class Bot:
         st.closes.append(close_price)
         st.update_ema(close_price)
         st.update_trend()
+        self.last_equity = self.equity()
+        self._breaker_check(step)
 
         # Trailing stop.
         if self.qty[asset] > 0:
