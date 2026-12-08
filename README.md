@@ -4,7 +4,7 @@ Entrypoint: `main.py` (Python 3.13, standard library only). Reads one JSON
 candle per line on stdin, writes one decision per line on stdout, per
 agent-fun/btc-ledger/v1. Deterministic; no network, clock, or file access.
 
-Strategy v11: quantized slow-trend sleeve (20%/50%, 80% for the
+Strategy v13: quantized slow-trend sleeve (20%/50%, 80% for the
 largest-spread asset at ≥1.4% spread, fresh entries confirmed at
 +0.75% trailing return) with trend hysteresis, dip overlay,
 pending-aware 95% total-exposure cap, equity gate with flat re-anchor,
@@ -19,7 +19,17 @@ see `STRATEGY.md`. Backtest evidence: `results.md`.
 Dev-window score (kit grade-local, process driver): 986733900701
 pBTC (final 1008311980845, worst drawdown 2.140%, 15 trades, 0 of 864
 decisions rejected, L1 regrade byte-identical), versus the momentum
-baseline's 0.620892. v11 collapses v10's behaviorally dead
+baseline's 0.620892. v13 is an evidence-only release on v11
+mechanics (decision streams byte-identical to v11 on dev,
+tuning, and the 61000 holdout): it adds paired win-rates with
+bootstrap confidence intervals (v11 vs v8/v9 on 61000; every
+mean-delta CI includes zero — the edge is joint worst/DD/dev/
+trend evidence at low statistical power), the per-file SHA-256
+bridge between the local and GitHub v11 commits, and the formal
+v9-verdict attestation, and it records the rejection of the
+travel-confirmed leader candidate C3 (61000 P 20 -> 23/240 but
+median 0.9690 -> 0.9684, failing the pre-registered median
+gate). v11 collapses v10's behaviorally dead
 equal-width breaker tier to the single 2.0% width (decision streams
 byte-identical to v10 on dev, tuning, and the 61000 holdout),
 corrects the leader-gate floor wording to the real ship gates, and

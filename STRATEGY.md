@@ -1,4 +1,13 @@
-# Strategy v11 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v13 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+
+v13 is an evidence-only release on v11 mechanics: no trading
+parameter or guard changed, and decision streams are
+byte-identical to v11 on dev, tuning, and the 61000 holdout
+(hashes in results.md). It adds the paired win-rate / bootstrap
+evidence, the commit checksum bridge, and the v9-verdict
+attestation, and records the rejection of the travel-confirmed
+leader candidate (C3) on pre-registered gates. The strategy
+description below is v11's, unchanged.
 
 ## How the bot decides
 
@@ -371,11 +380,65 @@ import-time, stdin/stdout-loop, malformed-input-guard, and
 stale-feed defensive lines unexecuted, each with a stated
 triggering condition; none is provably unreachable.
 
+## v13 evidence: C3 rejection, paired statistics, checksum bridge
+
+**Travel-confirmed leader (C3), evaluated and rejected.** The
+candidate added one delta to v11: leader 80% also when spread
+>= 0.8% (2x STRONG_SPREAD) and 48-step trailing return >= +3.0%
+(4x TRAIL_MIN_RET). Parity control first: with the travel gate
+disabled the candidate reproduces v11 streams byte-identically
+on dev/TUNE/HOLD61, isolating the delta. On 61000 C3 lifted
+P(score > 1.05) 20 -> 23/240 and crash_recover median
+0.9743 -> 0.9781, holding worst (0.8856) and DD worst (5.967%)
+exactly, but lowered the median 0.9690 -> 0.9684 (unrounded
+0.96896 -> 0.96844) and the mean by 0.0006, with TUNE P
+21 -> 19 and dev DD 2.140% -> 2.716%. The pre-registered median
+gate (>= 0.9690) fails, so C3 does not ship and the fresh
+71000-series acceptance block was not spent on it. Paired
+deltas vs v11: 51 wins / 63 losses / 126 ties, mean −0.0006
+[95% CI −0.0025, +0.0016]. Shield audit on the candidate: 0
+violations, min post-breaker gap 72, 0 snap-ups. Mechanism
+read: 3% of 48-step travel is trend confirmation in trend_up
+but routine noise in chop/mixed/whipsaw (median deltas −0.0047
+/ −0.0059 / −0.0044), where the extra 30% leader exposure pays
+fees without carry. The 1.4% spread gate remains the shipped
+convexity lever because it bought its tail at zero median cost.
+
+**Paired statistics (ROI-2).** Same-block paired pathwise
+comparison on 61000 with 10,000-resample bootstrap percentile
+CIs: v11 − v8 wins 117/94/29, mean delta +0.0027 [−0.0003,
++0.0059], median delta 0.0000 [0.0000, +0.0012]; v11 − v9 wins
+101/102/37, mean delta +0.0009 [−0.0017, +0.0036], median
+delta 0.0000 [0.0000, 0.0000]. Every mean CI includes zero:
+the v11 edge is consistent across worst path, DD, dev,
+trend_up, and win counts, but is not a statistically separable
+mean shift at 240 paths. Displacement rests on the joint
+evidence, stated at that strength.
+
+**Commit bridge (ROI-3).** SHA-256 of the four shipped v11
+files at local commit 6d8fc81, with git blob SHA-1s (blob ids
+are content-addressed, so the GitHub commit b38a4aa carrying
+the same blob ids holds byte-identical files): main.py
+a477396044e2fb0e753346958f185726c8b7e574d7acfa3c0f3f148369d0adef
+(blob bd67b294a3f756c19c9527b260769e39c9e9178d); STRATEGY.md
+d7a5103855e21ea2f4d44a7a6c56f7285c5fa2bb93082c81cdca901b1cf99f0e
+(blob 701c555baaa2adb6839473e05c088032c34c89fa); results.md
+7cde5cb07c983c09d03e5654f0b37be338a9e2b4bf78b88ed9cbdd669cd11134
+(blob 5d135fd44c52895072e2b06bf45dfa2bfcbb7c15); README.md
+092c2640ac1bb314041e0769f6bb8b888e378d73aed76e5c43e5d84828229dc9
+(blob 87d3e7105a598ac115f0a5b6c572464fd13ec86c). The v9 audit
+verdict's verbatim artifact list is not in the project records
+(searched: audit directory, loop records, daily memory); the
+surviving record is "Gemini v9: 8.2 FAIL 4 artifacts" plus the
+three documented v10 fixes, and closure row 4 remains a
+labeled reconstruction closed by proof-of-redundancy (full
+attestation in results.md).
+
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v11 (this bot, = v10 streams)** | 1.008312 | 2.140% | **0.986734** | 15 |
+| **v13 (this bot, = v11 streams)** | 1.008312 | 2.140% | **0.986734** | 15 |
 | v9 (superseded) | — | 2.220% | 0.959234 | 15 |
 | v8 (superseded) | — | 2.291% | 0.9667 | 22 |
 | v6 (superseded) | 0.990865 | 1.933% | 0.971711 | 11 |

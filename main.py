@@ -1,8 +1,22 @@
-"""BTC Ledger bot v11: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v13: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v11 is a hygiene and evidence release over v10 with no trading
+v13 is an evidence-only release on v11 mechanics: no trading
+parameter or guard changed, and decision streams are byte-identical
+to v11 on dev, tuning, and the 61000 holdout. It folds in the
+paired pathwise win-rates with bootstrap confidence intervals
+(v11 vs v8/v9 on 61000), the per-file SHA-256 bridge between the
+local and GitHub v11 commits, and the formal v9-verdict attestation.
+Two mechanics candidates were evaluated and rejected on
+pre-registered gates before this release: the rebound re-entry
+sleeve (v12, negative in both forms; no rebound symbols remain)
+and the travel-confirmed leader C3 (leader 80% also at spread
+>= 0.8% with 48-step trailing return >= +3.0%), which lifted
+61000 P(score > 1.05) from 20/240 to 23/240 but lowered the 61000
+median from 0.9690 to 0.9684 and the mean by 0.0006, failing the
+pre-registered median gate; it is not shipped. v11 is a hygiene
+and evidence release over v10 with no trading
 parameter or guard changed: the behaviorally dead profit-tiered
 breaker width is collapsed to the single shipped 2.0% width (the
 tier returned 2.0% on both branches, so decision streams are

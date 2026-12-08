@@ -1,11 +1,12 @@
-# Results — v11 vs v10 vs v9 vs v8 vs baselines (exact integer backtester)
+# Results — v13 vs v11 vs v9 vs v8 vs baselines (exact integer backtester)
 
 Backtester validated against kit grade-local: momentum baseline score
 620892344722 pBTC, final 787967223127, DD 212032 ppm, 440 trades —
 identical to the kit's own grading. All numbers below are the shipped
-`main.py` run through the exact engine, not a research proxy.
+`main.py` (or the named candidate source) run through the exact
+engine, not a research proxy.
 
-**Kit grade-local (v11, process driver; streams identical to v10):
+**Kit grade-local (v13, process driver; streams identical to v11):
 score 986733900701 pBTC, final 1008311980845, worst drawdown
 21400 ppm (2.140%), 15 trades (ETH 8, SOL 3, RAY 4), 0 of 864
 decisions rejected, L1 regrade reproduced byte for byte.**
@@ -13,160 +14,194 @@ Double-run stdout byte-identical (15685 bytes, sha256 prefix
 17b8fbc1897ac954). Dev improves on v9 (959233627561, DD 2.220%):
 score +2.75 pts, drawdown −0.08 pts, same 15 trades.
 
-## v11 changes (hygiene + evidence, no mechanics change)
+## v13 changes (evidence-only, no mechanics change)
 
-1. **Dead breaker tier collapsed.** v10 shipped
-   `DD_BREAK_HI_PCT = 2.0` equal to `DD_BREAK_PCT = 2.0`, so
-   `_dd_threshold()` returned 2.0% on both branches and
-   `DD_TIER_PEAK` was inert. v11 removes both parameters, the
-   branch, and the stale tier comments; the breaker tests
-   `DD_BREAK_PCT` (2.0%) directly. Hard gate: decision streams
-   byte-identical to v10 on dev (864 decisions, sha256
-   5cbeb387fafb6f22f5b712fd959c4c18e39c91115cfe6aaaf0aecd0f65e53ff7),
-   TUNE 240 paths (207,360 decisions,
-   b96ffd842e8a23d0fc611a0522873c373e0b27ec5b67825e389e199a975be712),
-   and HOLD61 240 paths (207,360 decisions,
-   09e1cec04f51cbd159c0bf45e6de7346e1060422d625562cde1ef9de063b3da4).
-   No trading parameter or guard changed.
-2. **Floor wording corrected** (see ship gates + reconciliation
-   below). The v10 text's "breached the tuning floor" overclaimed:
-   no tuning-worst gate was stated, and the shipped tuning worst
-   0.8756 sits below the rejected 1.2%-alone arm's 0.8758.
-3. **Evidence folded in:** 61000 same-block outcomes for
-   v8/v9/v11, per-fix ablation, the v9 four-artifact closure
-   table (4th row a labeled reconstruction), the 249-firing
-   audit, and the reachability scan — all re-verified fresh on
-   the exact backtester for v11.
+v13 ships v11 mechanics unchanged. No trading parameter or guard
+changed; the only `main.py` edit is the header docstring. Hard
+gate: decision streams byte-identical to v11 on dev (864
+decisions, sha256
+5cbeb387fafb6f22f5b712fd959c4c18e39c91115cfe6aaaf0aecd0f65e53ff7),
+TUNE 240 paths (207,360 decisions,
+b96ffd842e8a23d0fc611a0522873c373e0b27ec5b67825e389e199a975be712),
+and HOLD61 240 paths (207,360 decisions,
+09e1cec04f51cbd159c0bf45e6de7346e1060422d625562cde1ef9de063b3da4).
+Every v11 number below is therefore the v13 number.
 
-## v10 fixes (v9 audit)
+v13 folds in three evidence items from the v11 audit's ROI list:
+(1) the travel-confirmed leader candidate C3 evaluated on
+pre-registered gates and rejected (below); (2) paired pathwise
+win-rates with bootstrap 95% confidence intervals, v11 vs v8/v9
+on 61000; (3) the per-file SHA-256 bridge between the local v11
+commit and the GitHub v11 commit, plus the formal v9-verdict
+attestation. The rebound re-entry sleeve evaluated for v12 was
+negative in both forms (61000 median 0.9690 -> 0.9606, worst
+0.8856 -> 0.8830, DD worst 5.967% -> 6.326% in v2) and is not
+shipped; no rebound symbols remain in the shipped source.
 
-1. **Dead step-only breaker branch removed.** v9 shipped a mode-gated
-   complete-step breaker evaluation behind `BREAKER_STEP_ONLY = 0`;
-   the branch could never execute in the shipped configuration. It is
-   deleted outright (parameter, step-start block, per-candle early
-   return, stale comments). Control test: decision streams identical
-   to v9 on the dev window and all 240 tuning paths.
-2. **Entry-quality filter (floor).** Fresh entries now require a
-   trailing return of +0.75% (was +0.5%). On tuning this widened the
-   worst path (0.8815 -> 0.8851 at +0.75%, 0.8921 at +1.0%) at a small
-   tail cost; a post-breaker strong-spread re-entry gate was also
-   grid-tested (24/48-step windows) and had exactly zero effect in
-   every form — the equity gate and post-crash shield already block
-   weak post-breaker entries — so it was not shipped.
-3. **Leader lift behind a spread gate (convexity).** The leader tier
-   rises 70% -> 80% only when the leader's EMA spread clears 1.4%.
-   Tuning worsts: ungated 0.8727, @1.0% 0.8727, @1.2% alone
-   0.8758, shipped @1.4% combination 0.8756 — the floor does not
-   separate the shipped arm from the rejected 1.2% arm. The real
-   discriminators were tuning P (0.087 shipped vs 0.079 @1.2%),
-   61000 trend_up (1.0815 vs 1.0578–1.0634), and dev score/DD
-   (0.9867 / 2.140%). Full reconciliation below.
+## Leg A: travel-confirmed leader (C3) — evaluated, rejected
 
-## v10 selection: tuning grid, fresh 61000 holdout
+Candidate: v11 plus one delta only. The leader tier rises to 80%
+behind the existing 1.4% EMA-spread gate, or when the leader's
+spread is at least 0.8% (2x STRONG_SPREAD) and its 48-step
+trailing return is at least +3.0% (4x TRAIL_MIN_RET). No rebound
+symbols were carried into the candidate.
 
-Protocol: selection on the 240 tuning paths (3000-series); acceptance
-on a NEW untouched 61000-series holdout (seed bases 61000/62000/63000)
-against a same-block v9 baseline. The 51000 block is burned for
-selection (used in v9) and reported as reference only. Ship gates:
-61000 worst >= 0.88 and P(score > 1.05) >= v9's same-block P; shield
-min gap >= 72 with 0 violations; 0 snap-ups; dev trades <= 25.
+Parity control (run first): the candidate with the travel gate
+disabled (travel spread set unreachable) reproduces v11 exactly —
+dev 0.9867 / DD 2.140% / 15 trades, and byte-identical decision
+streams on TUNE and HOLD61 (hashes above). The delta is therefore
+isolated: every difference below is C3 alone.
 
-Tuning grid (240 paths; v9: P 0.087, worst 0.8815, trend_up 1.0970):
+Pre-registered gates (61000, 240 paths; gates compare the
+reported 4-decimal metrics, the precision at which the v11
+thresholds were stated — v11's own unrounded worst 0.88555,
+median 0.96896, and DD worst 5.9672% sit on the same rounding
+boundary, so unrounded comparisons are reported alongside):
 
-| arm | dev | trades | P(>1.05) | worst | trend_up |
-|---|---|---|---|---|---|
-| entry +0.75% | 0.9565 | 13 | 0.079 | 0.8851 | 1.1047 |
-| entry +1.0% | 0.9482 | 10 | 0.075 | 0.8921 | 1.1043 |
-| post-breaker gate 24/48 | 0.9592 | 15 | 0.087 | 0.8815 | 1.0970 (no effect) |
-| leader 80% ungated | 0.9528 | 13 | 0.075 | 0.8727 | 1.0785 |
-| leader 80% gate 1.0% | 0.9754 | 20 | 0.079 | 0.8727 | 1.0645 |
-| leader 80% gate 1.2% | 0.9862 | 18 | 0.079 | 0.8758 | 1.0956 |
-| entry +1.0% + 80%@1.2% | 0.9578 | 9 | 0.083 | 0.8833 | 1.0965 |
-| **entry +0.75% + 80%@1.4% (shipped)** | **0.9867** | **15** | **0.087** | **0.8756** | **1.0972** |
-| 80%@1.4% alone | 0.9666 | 21 | 0.087 | 0.8758 | 1.0967 |
+| gate | threshold | v11 | C3 candidate | verdict |
+|---|---|---|---|---|
+| 61000 worst | >= 0.8856 | 0.8856 | 0.8856 | pass (held exactly) |
+| P(score > 1.05) | >= 21/240 | 20/240 | **23/240** | pass |
+| 61000 median | >= 0.9690 | 0.9690 | 0.9684 | **FAIL** |
+| DD worst | <= 5.967% | 5.967% | 5.967% | pass (held exactly) |
+| 61000 mean | >= 0.9763 | 0.9773 | 0.9767 | pass |
+| shield | 0 violations, min gap >= 72, snap-ups 0 | 0 / 72 / 0 | 0 / 72 / 0 | pass |
+| dev trades | <= 25 | 15 | 19 | pass |
+| determinism | byte-identical double-run | yes | yes | pass |
 
-Fresh 61000 holdout (240 paths), v9 same-block baseline vs shipped v10:
+Unrounded: C3 median 0.96844 vs v11 0.96896 (delta −0.00052);
+C3 mean 0.97675 vs v11 0.97732 (delta −0.00057); worst and DD
+worst identical to v11 to full precision (the block-worst
+gap_crash path is gate-insensitive). C3 fails the median gate at
+both reported and unrounded precision. Per the pre-registered
+plan the fresh 71000-series acceptance block was not run for C3:
+a candidate that fails a 61000 gate does not get a second block
+to rescue it.
 
-| metric | v9 | v10 |
-|---|---|---|
-| P(score > 1.05) | 0.079 | **0.083** |
-| worst | 0.8856 | 0.8856 |
-| median | 0.9679 | 0.9690 |
-| trend_up median | 1.0685 | **1.0815** |
-| crash_recover median / min | 0.986 / 0.9447 | 0.9743 / 0.9382 |
-| whipsaw median / min | 0.9201 / 0.8919 | 0.9284 / 0.8870 |
-| gap_crash median / min | 0.9501 / 0.8856 | 0.9524 / 0.8856 |
+Full C3 numbers (same-block v11 reference):
 
-Per-regime v10 (median, min): trend_up (1.0815, 0.956), trend_down
-(0.975, 0.9467), chop (0.9634, 0.9312), crash_recover (0.9743,
-0.9382), mixed (1.0066, 0.9551), vol2 (0.9578, 0.9353), vol2_down
-(0.9713, 0.9323), gap_crash (0.9524, 0.8856), slow_bleed (0.9663,
-0.9304), whipsaw (0.9284, 0.887), pump_dump (0.9734, 0.917),
-bootstrap (0.9706, 0.9287). Rejected on 61000: entry +1.0% + 80%@1.2%
-(P 0.075 < v9's 0.079); entry-only arms matched v9's P at equal floor
-but without the trend_up lift.
+| metric | v11 TUNE | C3 TUNE | v11 61000 | C3 61000 |
+|---|---|---|---|---|
+| mean | 0.9763 | 0.9742 | 0.9773 | 0.9767 |
+| median | 0.9643 | 0.9643 | 0.9690 | 0.9684 |
+| worst | 0.8756 | 0.8756 | 0.8856 | 0.8856 |
+| P(score > 1.05) | 21/240 | 19/240 | 20/240 | 23/240 |
+| DD worst | 6.425% | 6.425% | 5.967% | 5.967% |
+| DD median / mean | — | — | 2.607% / 2.668% | 2.595% / 2.723% |
+| trades/path | 12.62 | — | 11.88 | 12.16 |
+| dev score / DD / trades | 0.9867 / 2.140% / 15 | 0.9864 / 2.716% / 19 | (same dev) | (same dev) |
 
-Reference (51000, burned block): shipped v10 P 0.062, worst 0.8910,
-median 0.9671, trend_up 1.0587 — worst widens +0.86 pts over v9's
-0.8824 on the block the entry filter was aimed at; its P is not used
-for selection.
+Paired per-path deltas, C3 vs v11 on 61000: wins 51, losses 63,
+ties 126 (the travel gate binds on fewer than half the paths);
+win rate on decided paths 44.7%; mean delta −0.0006, bootstrap
+95% CI [−0.0025, +0.0016]; median delta 0.0000, CI [0.0000,
+0.0000]; worst delta −0.0809, best +0.1506. Per-regime median
+deltas: crash_recover +0.0038, slow_bleed +0.0034, gap_crash
++0.0011, pump_dump +0.0006, trend_down −0.0003, bootstrap
+−0.0013, vol2_down −0.0024, trend_up −0.0024, whipsaw −0.0044,
+chop −0.0047, mixed −0.0059, vol2 0.0000 (min −0.0169).
 
-Re-anchor evidence on 61000 (corrected labeling, instrumented
-trace): 435 total re-anchors = 67 fast + 368 slow (72-step); 186
-post-breaker firings (22 fast + 164 slow), min gap exactly 72
-steps, 0 shield violations, 0 firings during cooldown; 0 snap-ups
-in 435. Dev: 15 trades, DD 2.140% (inside the <= 2.191% margin
-target v9 missed at 2.220%). Full audit below.
+Read: C3 buys tail convexity (+3 paths over 1.05, crash_recover
+median +0.0038) with median mass (−0.0005 median, −0.0006 mean,
+TUNE P 21 -> 19, dev DD 2.140% -> 2.716% at +4 dev trades). The
+trade is the mirror of the v10 leader gate's: the 1.4% gate
+bought tail at zero median cost on 61000; the travel gate buys
+tail at a small median cost in chop/mixed/whipsaw, where 3% of
+48-step travel is routinely noise rather than trend confirmation.
+The pre-registered gates price median-holding as a hard
+requirement, so C3 does not ship. The mechanism is closed at
+these thresholds (2x strong spread, 4x entry bar); a future
+travel gate would need a discriminator outside chop noise,
+pre-registered as a new design.
 
-## Ship gates and floor reconciliation (v11 correction)
+Shield audit on the C3 candidate (61000, instrumented trace):
+437 re-anchors (68 fast + 369 slow), 197 post-breaker, minimum
+post-breaker gap exactly 72 steps, 0 shield violations, 0
+snap-ups, 0 cooldown firings. C3 touches only leader sizing; the
+shield result is a regression check, and it holds.
 
-Actual ship gates (acceptance on the fresh 61000 holdout):
-(1) 61000 worst >= 0.88 — shipped 0.8856; (2) P(score > 1.05) >=
-v9's same-block P (0.079, 19/240) — shipped 0.083 (20/240);
-(3) shield min gap >= 72, 0 violations — min gap 72, 0 violations;
-(4) 0 snap-ups — 0 of 435; (5) dev trades <= 25 — 15. No
-tuning-worst gate was stated in the protocol.
+## Leg B (ROI-2): paired win-rates and bootstrap CIs, v11 vs v8/v9
 
-Every arm's tuning worst beside its 61000 worst:
+Paired pathwise comparison on the 61000 block (240 paths,
+same-block runs; bootstrap: 10,000 paired resamples, percentile
+95% CIs on mean and median score deltas):
 
-| arm | tuning worst | tuning P | 61000 worst | 61000 P | 61000 trend_up | dev / dev DD |
-|---|---|---|---|---|---|---|
-| v9 (neither) | 0.8815 | 0.087 | 0.8856 | 0.079 (19) | 1.0685 | 0.9592 / 2.220% |
-| entry +0.75% alone | 0.8851 | 0.079 | 0.8856 | 0.079 (19) | 1.0753 | 0.9565 / 2.240% |
-| entry +1.0% alone | 0.8921 | 0.075 | 0.8843 | 0.079 (19) | 1.0761 | 0.9482 / 2.697% |
-| leader 80% ungated | 0.8727 | 0.075 | 0.8856 | 0.083 (20) | 1.0685 | 0.9528 / 2.612% |
-| leader 80% @1.0% | 0.8727 | 0.079 | 0.8856 | 0.083 (20) | 1.0599 | 0.9754 / 2.608% |
-| leader 80% @1.2% alone | 0.8758 | 0.079 | 0.8856 | 0.083 (20) | 1.0578 | 0.9862 / 2.140% |
-| entry+0.75% + 80%@1.2% | 0.8756 | 0.083 | 0.8856 | 0.083 (20) | 1.0634 | 0.9578 / 2.131% |
-| entry+1.0% + 80%@1.2% | 0.8833 | 0.083 | 0.8843 | 0.075 (18) ✗ gate 2 | 1.0634 | 0.9578 / 2.209% |
-| leader 80% @1.4% alone | 0.8758 | 0.087 | 0.8856 | 0.083 (20) | 1.0766 | 0.9666 / 2.134% |
-| **entry+0.75% + 80%@1.4% (shipped)** | **0.8756** | **0.087** | **0.8856** | **0.083 (20)** | **1.0815** | **0.9867 / 2.140%** |
+| pair (61000) | W / L / T | win rate (decided) | mean delta [95% CI] | median delta [95% CI] |
+|---|---|---|---|---|
+| v11 − v8 | 117 / 94 / 29 | 55.5% | +0.0027 [−0.0003, +0.0059] | 0.0000 [0.0000, +0.0012] |
+| v11 − v9 | 101 / 102 / 37 | 49.8% | +0.0009 [−0.0017, +0.0036] | 0.0000 [0.0000, 0.0000] |
+| C3 − v11 (rejected) | 51 / 63 / 126 | 44.7% | −0.0006 [−0.0025, +0.0016] | 0.0000 [0.0000, 0.0000] |
+| C3 − v8 (rejected) | 121 / 90 / 29 | 57.4% | +0.0022 [−0.0006, +0.0052] | +0.0001 [0.0000, +0.0015] |
 
-Why the 1.4% arm shipped: on the stated gates it is the only arm
-that simultaneously holds 61000 worst 0.8856 >= 0.88, raises 61000
-P to 20/240, keeps tuning P at v9's 0.087 (the 1.2% arms drop to
-0.079–0.083), lifts 61000 trend_up to 1.0815 (best of all arms),
-and posts the best dev score 0.9867 at dev DD 2.140%. Honest
-flags: (i) shipped tuning worst 0.8756 is below v9's 0.8815 and
-below the rejected @1.2%-alone 0.8758 — "rejected for breaching
-the tuning floor" cannot discriminate 0.8758 from 0.8756; the
-real discriminators were tuning P, 61000 trend_up, and dev.
-(ii) The ungated and @1.0% arms also hold 61000 worst 0.8856 and
-P 20/240 — the 61000 floor does not separate the leader gates
-(the block-worst gap_crash path is gate-insensitive); tuning
-worst (0.8727 vs 0.8756), trend_up, and dev DD (2.61% vs 2.14%)
-do. (iii) All leader-lift arms trade ~0.6 pt of tuning worst
-(one whipsaw path) for tail/trend gains; the 61000 worst is
-0.8856 for every arm except the +1.0% entry arms (0.8843). The
-ship decision is supported on trend_up + dev + tuning-P grounds,
-not on floor grounds.
+Honest read: every mean-delta CI includes zero. v11's edge over
+v8 (+0.0027 mean, 117 wins vs 94 losses, worst +0.0038, DD worst
+−0.303 pt) is directionally consistent across aggregates,
+regimes, and path counts, but at 240 paths it is not
+statistically separable from zero on the mean; the median delta
+is exactly zero because the modal path is decided by the shared
+sleeve, not by the v10 fixes. Against v9 the paired record is a
+coin flip on wins (101/102) with the aggregate edge carried by
+tail magnitude (trend_up +0.0130, P +1 path) and dev. This is
+the low-power statement the aggregate tables imply, now priced:
+displacement of v8 by v11 rests on worst-path, DD, dev, and
+trend_up evidence jointly, not on a significant mean shift. No
+fresh-block paired table is reported for v11 vs v8/v9: the
+71000-series block was pre-registered as C3 acceptance only,
+and C3 failed its 61000 gate, so the block remains untouched
+for a future candidate rather than being spent as a second
+look at settled comparisons.
 
-## 61000 same-block outcomes: v8 / v9 / v11
+## Leg B (ROI-3): commit bridge and v9-verdict attestation
+
+Per-file SHA-256 of the four shipped v11 files at local commit
+`6d8fc814ae246b5d85463f04d48b501ff670199c`, with the git blob
+SHA-1 each file hashes to in that commit's tree. Git blob ids
+are content-addressed: a GitHub tree entry carrying the same
+blob id holds byte-identical content, hence the same SHA-256.
+The GitHub v11 commit `b38a4aa` (web-upload commit on
+`nurannisa41-prog/btc-ledger-20261208`) was recorded at push
+time as carrying the same four files (repo root verified,
+`main.py` header "BTC Ledger bot v11"); the bridge below is the
+check that record must satisfy — same blob ids at `b38a4aa`,
+same SHA-256 values.
+
+| file | bytes | SHA-256 (local 6d8fc81) | git blob SHA-1 |
+|---|---|---|---|
+| main.py | 35641 | a477396044e2fb0e753346958f185726c8b7e574d7acfa3c0f3f148369d0adef | bd67b294a3f756c19c9527b260769e39c9e9178d |
+| STRATEGY.md | 23888 | d7a5103855e21ea2f4d44a7a6c56f7285c5fa2bb93082c81cdca901b1cf99f0e | 701c555baaa2adb6839473e05c088032c34c89fa |
+| results.md | 17261 | 7cde5cb07c983c09d03e5654f0b37be338a9e2b4bf78b88ed9cbdd669cd11134 | 5d135fd44c52895072e2b06bf45dfa2bfcbb7c15 |
+| README.md | 2292 | 092c2640ac1bb314041e0769f6bb8b888e378d73aed76e5c43e5d84828229dc9 | 87d3e7105a598ac115f0a5b6c572464fd13ec86c |
+| LICENSE (unchanged) | 1131 | 1d795dce2fd751484d1ef8c97cdd03f3cb1304284b2be97f40fdd6a81a0b7778 | ff32fdb173c1f4003f1c8a2d884af11d8d7e767a |
+
+**v9-verdict attestation.** The verbatim text of the Gemini v9
+audit verdict (score 8.2 FAIL, 4 artifacts) is not present in
+the project records. Records searched for this attestation and
+for the v11 evidence pack: the audit directory
+(`audit-btc-ledger/`, including `results-v10.md`, which
+documents the three v10 fixes made against that verdict), the
+loop records (`loop-0315-20261209.md`, which preserves the
+surviving line "Gemini v9: 8.2 FAIL 4 artifacts; v8 = locked
+T-30 fallback"), and the daily memory files (which preserve
+the v8 verdict's five artifacts in full and record "v9 verdict
+text not found in records"). What survives is therefore: the
+score (8.2), the verdict (FAIL), the artifact count (4), the
+three fixes v10 shipped against it, and v9's own results. The
+fourth artifact's wording does not survive. Row 4 of the
+closure table below remains a labeled reconstruction from v9's
+recorded open items, not a recovered quote; it is closed by
+proof-of-redundancy (the grid-tested post-breaker gate had zero
+effect in every form), and if the verdict text is ever
+recovered, row 4 must be replaced with the recovered wording
+and re-closed against it. No other row depends on the missing
+text: rows 1–3 map the documented v10 fixes one-to-one.
+
+## 61000 same-block outcomes: v8 / v9 / v13 (= v11 streams)
 
 Fresh same-block runs on HOLD61 (240 paths); v8 had never been
-run on 61000 before this evidence. v11 streams = v10 streams.
+run on 61000 before the v11 evidence. v13 streams = v11 streams
+= v10 streams.
 
-| metric (61000) | v8 | v9 | v11 | v11 − v8 | v11 − v9 |
+| metric (61000) | v8 | v9 | v13 | v13 − v8 | v13 − v9 |
 |---|---|---|---|---|---|
 | score mean | 0.9746 | 0.9764 | **0.9773** | +0.0027 | +0.0009 |
 | score median | 0.9674 | 0.9679 | **0.9690** | +0.0016 | +0.0011 |
@@ -179,7 +214,7 @@ run on 61000 before this evidence. v11 streams = v10 streams.
 | mean trades/path | 13.65 | 12.96 | **11.88** | −1.77 | −1.08 |
 | dev score / DD / trades | 0.9667 / 2.291% / 22 | 0.9592 / 2.220% / 15 | **0.9867 / 2.140% / 15** | +0.0200 / −0.151 pt / −7 | +0.0275 / −0.080 pt / 0 |
 
-| regime | v8 med/min | v9 med/min | v11 med/min | v11 DD med/worst |
+| regime | v8 med/min | v9 med/min | v13 med/min | v13 DD med/worst |
 |---|---|---|---|---|
 | trend_up | 1.0685/0.9507 | 1.0685/0.9615 | **1.0815**/0.9560 | 2.206%/3.898% |
 | trend_down | 0.9718/0.9356 | 0.9718/0.9356 | **0.9750/0.9467** | 1.488%/3.295% |
@@ -194,10 +229,11 @@ run on 61000 before this evidence. v11 streams = v10 streams.
 | pump_dump | 0.9636/0.9068 | 0.9616/0.9093 | **0.9734/0.9170** | 3.056%/4.247% |
 | bootstrap | 0.9667/0.9246 | 0.9701/0.9287 | **0.9706**/0.9287 | 3.023%/4.513% |
 
-Read: v11 ≥ v8 on every block aggregate; regime medians ≥ v8 in
+Read: v13 ≥ v8 on every block aggregate; regime medians ≥ v8 in
 9/12 (exceptions crash_recover −0.0029 vs v8 / −0.0117 vs v9,
 vol2 −0.0014, slow_bleed −0.0034); mins ≥ v8 in 10/12. The tail
-margin is one path in 240 — directional, low statistical power.
+margin is one path in 240 — directional, low statistical power
+(priced by the bootstrap CIs above).
 
 ## Per-fix ablation (same blocks)
 
@@ -207,94 +243,132 @@ margin is one path in 240 — directional, low statistical power.
 | entry +0.75% alone | 0.9565 | 2.240% | 13 | 0.8856 | 19/240 | 0.9681 | 0.9761 | 1.0753 |
 | leader 80%@1.4% alone | 0.9666 | 2.134% | 21 | 0.8856 | 20/240 | 0.9685 | 0.9775 | 1.0766 |
 | **both (shipped)** | **0.9867** | **2.140%** | **15** | 0.8856 | 20/240 | **0.9690** | 0.9773 | **1.0815** |
+| both + C3 travel gate (rejected) | 0.9864 | 2.716% | 19 | 0.8856 | 23/240 | 0.9684 | 0.9767 | 1.0791 |
 
 Attribution: the leader gate alone carries the 61000 tail gain
-(P 19→20, trend_up +0.0081) at +6 dev trades. The entry filter
+(P 19->20, trend_up +0.0081) at +6 dev trades. The entry filter
 alone adds nothing on 61000 P; its effects are tuning worst
 +0.0036 and trend_up +0.0068. The combination is super-additive
 only on dev (+0.0201 over leader-alone, trades back to 15) and
-trend_up (+0.0049). Overfitting read: two thresholds selected
-from a 16-arm grid on 240 tuning paths; the 61000 margins over v9
-(+1 tail path, +0.0130 trend_up) are directionally consistent
-across tuning and 61000 but within single-path noise on the tail.
+trend_up (+0.0049). C3 on top adds +3 tail paths and gives back
+the median the combination had won. Overfitting read: two
+thresholds selected from a 16-arm grid on 240 tuning paths; the
+61000 margins over v9 (+1 tail path, +0.0130 trend_up) are
+directionally consistent across tuning and 61000 but within
+single-path noise on the tail.
 
 ## v9 four-artifact closure table
 
-The v9 verdict's artifact list was not recovered from records
-(v9: 8.2 FAIL, 4 artifacts; v10 documented 3 fixes). Rows 1–3
-map the documented v10 fixes 1-to-1; row 4 is a labeled
-reconstruction from v9's recorded open items, not a recovered
-quote, and must be replaced if the v9 verdict text is recovered.
+Rows 1–3 map the documented v10 fixes one-to-one; row 4 is a
+labeled reconstruction (see the attestation above).
 
-| # | v9 artifact | v10/v11 fix | evidence |
+| # | v9 artifact | v10/v11/v13 fix | evidence |
 |---|---|---|---|
-| 1 | Dead step-only breaker branch shipped disabled (`BREAKER_STEP_ONLY = 0`) | Branch deleted outright; v11 also collapses the equal-width breaker tier | Decision streams identical to v9 on dev + 240 tuning paths (v10 fix 1); v11 streams identical to v10 on dev/TUNE/HOLD61 (hashes above). No `BREAKER_STEP_ONLY`/`DD_BREAK_HI_PCT`/`DD_TIER_PEAK` symbol remains. |
-| 2 | Dev DD margin miss: v9 dev DD 2.220% vs pre-registered ≤2.191% target | Entry filter +0.75% + gated leader lift | Dev DD **2.140%** ≤ 2.191%. Ablation: leader-alone 2.134%, both 2.140%, entry-alone 2.240% (the gate closes it, not the filter). |
-| 3 | No convexity/tail lift: v9 = v8 on tail (51000 P 0.075 both) | Leader 70%→80% behind 1.4% gate | 61000: P 19→20/240, trend_up 1.0685→1.0815 vs v9; tuning P held 0.087. |
-| 4 | **[RECONSTRUCTION]** Weak post-breaker / fresh-entry quality (inferred from v10's grid-tested post-breaker re-entry gate) | Entry bar +0.75% shipped; post-breaker gate (24/48-step) grid-tested with zero effect in every form, not shipped | Post-breaker arms ≡ reference exactly (equity gate + shield already block weak entries). 61000 crash_recover 0.9743/0.9382 vs v9 0.9860/0.9447 — **not improved**; closure is by proof-of-redundancy, not improvement. |
+| 1 | Dead step-only breaker branch shipped disabled (`BREAKER_STEP_ONLY = 0`) | Branch deleted outright; v11 also collapses the equal-width breaker tier | Decision streams identical to v9 on dev + 240 tuning paths (v10 fix 1); v11 streams identical to v10 and v13 streams identical to v11 on dev/TUNE/HOLD61 (hashes above). No `BREAKER_STEP_ONLY`/`DD_BREAK_HI_PCT`/`DD_TIER_PEAK` symbol remains. |
+| 2 | Dev DD margin miss: v9 dev DD 2.220% vs pre-registered <=2.191% target | Entry filter +0.75% + gated leader lift | Dev DD **2.140%** <= 2.191%. Ablation: leader-alone 2.134%, both 2.140%, entry-alone 2.240% (the gate closes it, not the filter). |
+| 3 | No convexity/tail lift: v9 = v8 on tail (51000 P 0.075 both) | Leader 70%->80% behind 1.4% gate | 61000: P 19->20/240, trend_up 1.0685->1.0815 vs v9; tuning P held 0.087. |
+| 4 | **[RECONSTRUCTION]** Weak post-breaker / fresh-entry quality (inferred from v10's grid-tested post-breaker re-entry gate) | Entry bar +0.75% shipped; post-breaker gate (24/48-step) grid-tested with zero effect in every form, not shipped | Post-breaker arms identical to reference exactly (equity gate + shield already block weak entries). 61000 crash_recover 0.9743/0.9382 vs v9 0.9860/0.9447 — **not improved**; closure is by proof-of-redundancy, not improvement. |
 
 ## The 249 non-breaker re-anchor firings
 
-One fast re-anchor site and one slow (≥72 flat steps) site exist.
-Fast guards (all conjunctive): equity < eq_ema (snap-up
-impossible by construction), outside breaker cooldown, ≥4 flat
-steps, recorded exit_dd < 0.5%, and no ≥1.0% breaker within 72
-steps (shield). Instrumented trace of the shipped bot on all 240
-HOLD61 paths:
+One fast re-anchor site and one slow (>=72 flat steps) site
+exist. Fast guards (all conjunctive): equity < eq_ema (snap-up
+impossible by construction), outside breaker cooldown, >=4 flat
+steps, recorded exit_dd < 0.5%, and no >=1.0% breaker within 72
+steps (shield). Instrumented trace of the shipped bot on all
+240 HOLD61 paths:
 
 | class | fast (4-step) | slow (72-step) | total |
 |---|---|---|---|
-| post-breaker (breaker_dd ≥ 1.0%) | 22 | 164 | **186** |
+| post-breaker (breaker_dd >= 1.0%) | 22 | 164 | **186** |
 | non-breaker (breaker_dd < 1.0%) | 45 | 204 | **249** |
 | total | 67 | 368 | **435** |
 
 All 249 non-breaker firings occur on paths where no breaker had
 ever fired (the "prior breaker with DD < 1.0%" class is 0).
-Snap-ups 0/435; shield-window firings 0/186 (minimum gap exactly
-72); cooldown firings 0; fast exit_dd range 0.0600–0.4981% (all
-< 0.5% guard). Artifact 5 was a labeling error ("fast firings"
-included the 72-step path), not a mechanics defect.
+Snap-ups 0/435; shield-window firings 0/186 (minimum gap
+exactly 72); cooldown firings 0; fast exit_dd range
+0.0600–0.4981% (all < 0.5% guard). Artifact 5 was a labeling
+error ("fast firings" included the 72-step path), not a
+mechanics defect.
 
 ## Reachability scan
 
 AST scan: every module constant referenced, every function
 called, no constant-condition branches. The v10 scan found one
 behaviorally dead parameter — `DD_BREAK_HI_PCT = 2.0` equal to
-`DD_BREAK_PCT`, making the tier branch inert — which v11 removes.
-Line coverage over dev + TUNE + HOLD61 (481 paths) left only
-import-time lines, the stdin/stdout loop (exercised by kit
-grade-local), malformed-input guards, and stale-feed defensive
-fallbacks unexecuted, each with a stated triggering condition;
-none is provably unreachable.
+`DD_BREAK_PCT`, making the tier branch inert — which v11
+removes. v13 additionally asserts no rejected-candidate symbol
+remains: no C3 travel constants, no rebound (RRS) symbols, no
+exceptional-tier constants in the shipped source. Line coverage
+over dev + TUNE + HOLD61 (481 paths) left only import-time
+lines, the stdin/stdout loop (exercised by kit grade-local),
+malformed-input guards, and stale-feed defensive fallbacks
+unexecuted, each with a stated triggering condition; none is
+provably unreachable.
+
+## v11 changes (hygiene + evidence, no mechanics change)
+
+1. **Dead breaker tier collapsed.** v10 shipped
+   `DD_BREAK_HI_PCT = 2.0` equal to `DD_BREAK_PCT = 2.0`, so
+   `_dd_threshold()` returned 2.0% on both branches and
+   `DD_TIER_PEAK` was inert. v11 removes both parameters, the
+   branch, and the stale tier comments; the breaker tests
+   `DD_BREAK_PCT` (2.0%) directly. Decision streams
+   byte-identical to v10 on dev/TUNE/HOLD61.
+2. **Floor wording corrected.** The v10 text's "breached the
+   tuning floor" overclaimed: no tuning-worst gate was stated,
+   and the shipped tuning worst 0.8756 sits below the rejected
+   1.2%-alone arm's 0.8758. The real discriminators were tuning
+   P (0.087 shipped vs 0.079 @1.2%), 61000 trend_up (1.0815 vs
+   1.0578–1.0634), and dev score/DD.
+3. **Evidence folded in:** 61000 same-block outcomes for
+   v8/v9/v11, per-fix ablation, the v9 four-artifact closure
+   table (4th row a labeled reconstruction), the 249-firing
+   audit, and the reachability scan.
+
+## v10 fixes (v9 audit)
+
+1. **Dead step-only breaker branch removed** (mode-gated
+   complete-step evaluation behind `BREAKER_STEP_ONLY = 0`,
+   deleted outright; streams identical to v9 on dev + tuning).
+2. **Entry-quality filter:** fresh entries require trailing
+   return +0.75% (was +0.5%). Tuning worst 0.8815 -> 0.8851 at
+   +0.75%, 0.8921 at +1.0%, at a small tail cost; a
+   post-breaker strong-spread re-entry gate (24/48-step) had
+   exactly zero effect in every form and was not shipped.
+3. **Leader lift behind a spread gate:** leader tier 70% -> 80%
+   only when the leader's EMA spread clears 1.4%. Tuning worsts:
+   ungated 0.8727, @1.0% 0.8727, @1.2% alone 0.8758, shipped
+   @1.4% combination 0.8756 — the floor does not separate the
+   shipped arm from the rejected 1.2% arm; tuning P, 61000
+   trend_up, and dev score/DD do.
 
 ## v9 fixes (v8 audit)
 
-1. **Cushion-erasure guard.** Both equity re-anchors (72-step and
-   fast) now require equity < eq_ema. v8's unguarded fast re-anchor
-   snapped eq_ema up to equity after profitable exits (exit_dd
-   0.0%), erasing the gate's profit cushion so the next trade's fee
-   flipped `gated()`. New cushion-preservation regression: profitable
-   exit + 80 flat steps + a 0.3% fee nick leaves the gate open.
-2. **Dead sweep removed.** v8's complete-step breaker sweep could
-   never fire (the per-candle check already evaluated the same
-   closing equity; after peak re-anchor the sweep reads 0.0%
-   drawdown). It is replaced by an explicit step-only breaker mode,
-   grid-priced against the per-candle check and rejected (below).
-3. **Churn bound.** Fast re-anchor exit-drawdown bound 0.8% -> 0.5%:
-   dev trades 22 -> 15 at equal tuning tail.
+1. **Cushion-erasure guard:** both equity re-anchors require
+   equity < eq_ema, so a profitable exit cannot snap eq_ema up
+   and erase the gate's profit cushion.
+2. **Dead sweep removed:** v8's complete-step breaker sweep
+   could never fire; replaced by a step-only mode grid-priced
+   and rejected, then deleted in v10.
+3. **Churn bound:** fast re-anchor exit-drawdown bound 0.8% ->
+   0.5% (dev trades 22 -> 15 at equal tuning tail).
 4. Hygiene: stray `pass`, truncated docstring sentence, and the
-   mislabeled version header fixed; grade-local line and sha256
-   restored to this file.
+   mislabeled version header fixed.
 
 ## Verification
 
-`verify_v11.py` (mirrors `verify_v10.py`, plus a dead-tier
-regression asserting no `DD_BREAK_HI_PCT`/`DD_TIER_PEAK`/
-`_dd_threshold` remains and the single 2.0% breaker width fires
-regardless of peak): determinism byte-identical; lockout,
-no-cushion lockout, shield-integrity, fast re-anchor,
-cushion-preservation, activity, dust, stale-best, full-close gap,
-leader-race, stale-leader, hysteresis regressions PASS; lockstep
-parity PASS on dev + 6 regimes. Stream identity vs v10 PASS on
-dev/TUNE/HOLD61 (hashes in the v11 changes section). Kit check
-and transcript bundle recorded with the re-audit packet.
+`verify_v13.py` (v11 suite plus a rejected-candidates regression
+asserting no C3/RRS symbol remains, and stream identity vs v11
+on dev/TUNE/HOLD61): determinism byte-identical (15685 bytes,
+sha256 prefix 17b8fbc1897ac954); lockout, no-cushion lockout,
+shield-integrity, fast re-anchor, cushion-preservation,
+dead-tier, activity, dust, stale-best, full-close gap,
+leader-race, stale-leader, hysteresis regressions PASS;
+lockstep parity PASS on dev; stream identity PASS (hashes in
+the v13 changes section). C3 candidate verification: parity
+control (C3 disabled = v11 streams), shield audit 0 violations
+/ min gap 72 / 0 snap-ups on 61000, determinism byte-identical.
+Kit check and transcript bundle recorded with the re-audit
+packet.
