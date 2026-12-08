@@ -1,4 +1,4 @@
-# Strategy v2 — quantized slow-trend sleeve with dip overlay and layered gates
+# Strategy v3 — quantized slow-trend sleeve, hardened gates
 
 ## How the bot decides
 
@@ -6,37 +6,65 @@ The score is final BTC × (1 − worst drawdown), so drawdown control is worth
 more than upside capture: a 5% drawdown costs as much as a 5% gain earns, and
 the 0.3% fee on ≥20% trades punishes churn (each round trip costs at least
 0.12% of equity). Version 1 (gated dip-buying only) maximized the floor but
-captured almost no trend upside. Version 2 adds a disciplined trend sleeve
-whose exposure is quantized, capped, and gated three ways, so up-windows
-pay while down-windows stay near cash.
+captured almost no trend upside. Version 2 added a disciplined trend sleeve.
+Version 3 keeps the v2 sleeve and fixes six defects found in an independent
+code audit of v2 — most importantly a circuit breaker that could lock the
+bot out of the market for the rest of the window after a single 1.5%
+drawdown, and an activity guarantee that counted emitted orders instead of
+settled fills (a rejected order could leave the entry with zero filled
+trades and therefore unranked).
 
 Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
 
 1. **Slow-trend sleeve.** A position is held only in a confirmed slow
    uptrend: EMA(16) above EMA(64), close at/above EMA(64), and trailing
-   48-step return above +0.5%. Base size 20% of holdings; 40% when the
+   return above +0.5%. EMAs are bias-corrected weighted means, live after
+   48 closes; the trailing window adapts to the closes available (min 32,
+   full 48 once history allows). Base size 20% of holdings; 40% when the
    EMA spread exceeds 0.4% of price (strong trend).
-2. **Dip overlay.** While the sleeve is active, a close more than 1.5σ
-   below the rolling 24-candle mean raises the target to 40% until the
-   price recovers to the mean.
-3. **Quantized targets.** Targets are {0, 20, 40}% and trades fire only on
+2. **Hysteresis.** The sleeve turns on only after the raw trend test passes
+   on 2 consecutive candles of that asset, and off only after 2 consecutive
+   failures, so a one-candle crossover cannot open or close a position.
+   The trailing-return gate is asymmetric: entries need ≥ +0.5%, exits
+   wait until it falls below 0. Breaker, vol, and trailing-stop exits
+   bypass hysteresis and fire immediately.
+3. **Dip overlay.** While the sleeve is active in an established uptrend
+   (trailing return ≥ +1%), a close more than 1.5σ below the rolling
+   24-candle mean raises the target to 40% until the price recovers to
+   the mean.
+4. **Quantized targets.** Targets are {0, 20, 40}% and trades fire only on
    ≥19% adjustments, full closes, or fresh ≥20% entries. The 20% minimum
    trade rounds smaller rebalances up to 20% and churns them (buy 20%,
    sell 20%, repeat) — the single biggest failure of naive sleeve designs
    in testing.
-4. **Exposure cap.** Total exposure across assets ≤70% of holdings.
-5. **Equity gate.** No new buys while total holdings are below their own
-   EMA (α=0.04); exits and trims still fire. This was the largest single
-   floor improvement in testing: it stops the sleeve re-entering during
-   losing stretches.
-6. **Vol gate.** No sleeve while 24-step return volatility exceeds 0.6%.
-7. **Trailing stop.** A position closes if price falls 4% from its peak
+5. **Exposure cap, pending-aware.** Total exposure across assets ≤70% of
+   holdings, counting pending (decided, not yet filled) orders toward the
+   cap so same-step entries on several assets cannot stack past it.
+6. **Equity gate.** No new buys while total holdings are below their own
+   EMA (α=0.04); exits and trims still fire. After 72 consecutive flat
+   steps the gate re-anchors to current holdings: while flat, the EMA
+   decays toward equity from above and would otherwise stay fractionally
+   above it forever, locking out re-entry after any small realized loss.
+7. **Directional vol gate.** While 24-step return volatility exceeds 0.6%
+   and the trailing 24-step return is below +0.2%, the sleeve closes;
+   high vol with a stronger trailing return only caps the target at the
+   20% base instead of forcing an exit mid-rally.
+8. **Trailing stop.** A position closes if price falls 4% from its peak
    close since entry; that asset cannot re-enter for 24 steps.
-8. **Circuit breaker.** If total holdings fall 1.5% below their peak,
-   everything is sold and nothing opens for 16 steps.
-9. **Activity guarantee.** At least one filled trade is required to rank.
-   If no order has been placed by step 240, buy 20% of the asset with the
-   strongest trailing 16-step return and sell it two steps later.
+9. **Circuit breaker with re-anchoring peak.** If total holdings fall
+   1.2% below their peak, everything is sold and nothing opens for 16
+   steps. When the cooldown expires the peak re-anchors to current
+   holdings. In v2 the peak never reset: after a breaker exit, realized
+   equity sat ≥1.5% below the old peak forever, so the breaker re-armed
+   every 17 steps and the bot could never trade again — including never
+   capturing a recovery rally. The tighter 1.2% threshold is affordable
+   precisely because the lockout is gone.
+10. **Fill-counted activity guarantee.** At least one filled trade is
+    required to rank. Fills are counted when orders actually settle. If
+    no fill has happened by step 250, buy 20% of the asset with the
+    strongest trailing 16-step return; if that order is rejected (its
+    fill candle is missing), pick again and retry; sell two steps after
+    the buy fills.
 
 The bot replicates the ledger exactly — integer pBTC balances, fills at the
 next candle's open (rejected if the asset has no candle at the next step),
@@ -48,15 +76,16 @@ no clock, no files, no network; Python 3.13 standard library only.
 
 | parameter | value |
 |---|---|
-| Trend gate | EMA 16/64, close ≥ EMA64, trailing-48 return > +0.5% |
+| Trend gate | bias-corrected EMA 16/64 (live ≥48 closes), close ≥ EMA64, trailing return (≤48, min 32) > +0.5% entry / < 0 exit |
+| Trend hysteresis | 2 consecutive raw readings to flip sleeve state |
 | Sleeve size | 20% base, 40% when EMA spread ≥ 0.4% of price |
-| Dip overlay | 24-candle mean −1.5σ → 40% until mean recovery |
-| Total exposure cap | 70% of holdings |
-| Equity gate | no new buys below equity EMA (α=0.04) |
-| Vol gate | 24-step return σ ≤ 0.6% |
+| Dip overlay | 24-candle mean −1.5σ → 40% until mean recovery (trailing return ≥ +1% only) |
+| Total exposure cap | 70% of holdings, pending orders counted |
+| Equity gate | no new buys below equity EMA (α=0.04); re-anchors after 72 flat steps |
+| Vol gate | 24-step σ > 0.6%: exit if trailing-24 return < +0.2%, else cap at 20% |
 | Trailing stop | 4% from peak close, 24-step asset cooldown |
-| Drawdown breaker | 1.5% from equity peak, 16-step cooldown |
-| Activity guarantee | forced round trip at step 240 if zero orders |
+| Drawdown breaker | 1.2% from equity peak, 16-step cooldown, peak re-anchors at cooldown expiry |
+| Activity guarantee | forced buy at step 250 if zero fills, retry on rejection, sell 2 steps after fill |
 
 ## How the parameters were chosen
 
@@ -70,9 +99,12 @@ crash-recover, mixed, doubled volatility, gap crash, slow bleed, whipsaw,
 pump-dump, block-bootstrap of dev returns), then re-confirmed on 240
 fresh-seed runs. Selection balanced worst-case, median, and dev score;
 parameter count was kept low and no parameter was tuned to the dev window
-specifically. Full numbers: results.md.
+specifically. Version 3's changes were driven by an independent audit of
+v2 and re-verified on the same suites, plus two targeted regression tests
+(breaker lockout recovery; activity guarantee under a dropped fill
+candle). Full numbers: results.md.
 
-Two findings drove the design:
+Three findings drove the design:
 
 - **Minimum-trade churn.** Any target adjustment under 20% of equity is
   rounded up to a 20% trade by the ledger minimum, so continuous
@@ -82,24 +114,39 @@ Two findings drove the design:
 - **Breaker whipsaw.** With meaningful exposure, a 2% equity breaker fires
   on ordinary noise, flattens at local lows, and re-enters after cooldown —
   paying the drawdown multiplier and the fees. The equity gate (block new
-  buys while equity is below its own EMA) plus a tighter 1.5% breaker
-  keeps the floor without the whipsaw.
+  buys while equity is below its own EMA) plus a tighter breaker keeps
+  the floor without the whipsaw.
+- **Lockouts masquerade as protection.** Two v2 mechanisms (the
+  never-reset breaker peak, and an equity EMA that converges to flat
+  equity from above) silently converted "temporary" exits into permanent
+  ones. On the dev window this looked like discipline — v2's worst
+  drawdown, 1.464%, sat 3.6bp under its own 1.5% breaker, so the lockout
+  never fired there. On any future window with a mid-episode dip followed
+  by a recovery, the same mechanisms forfeit the entire recovery. v3
+  re-anchors both after their cooldowns and accepts the extra trades
+  that come with being allowed back in.
 
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v2 (this bot)** | 1.045920 | 1.464% | **1.030609** | 15 |
+| **v3 (this bot)** | 1.029720 | 1.472% | **1.014563** | 9 |
+| v2 (superseded) | 1.045920 | 1.464% | 1.030609 | 15 |
 | v1 (dip-only) | 0.998724 | 0.205% | 0.996673 | 8 |
 | hold (ineligible: no trade) | 1.000000 | 0.000% | 1.000000 | 0 |
 | momentum baseline | 0.787967 | 21.203% | 0.620892 | 440 |
 | buy & hold 95% | 1.078414 | 2.377% | 1.052783 | 3 |
 
-Worst fold 0.9824 (v1: 0.9959); worst synthetic run 0.9540 tuning seeds /
-0.9415 fresh seeds (v1: 0.9630 / 0.9561); pooled synthetic median 0.9892 /
-0.9885 (v1: 0.9901 / 0.9885). The trade is deliberate: v2 gives up ~1–1.5
-points of worst-case floor for +3.4 points of dev-window score and
-+4–5 points of median score in up-trending regimes (trend-up median 1.037
-vs v1's 0.992; pump-dump 1.024 vs 0.983). In a ranked field, the upside
-capture crosses the buy-and-hold cluster in alt-up windows, while the
-downside in crash windows stays far above momentum-style entries.
+v3 scores 1.6 points below v2 on the dev window. That is the expected
+cost of removing v2's accidental protections on the one path where they
+never fired: hysteresis and the earlier, bias-corrected trend start
+reshuffle dev entries, and the tighter breaker is live throughout. The
+graded window is a future, unseen 288 steps; what v3 buys there is
+recovery capture after a breaker event (v2: structurally zero), an
+activity guarantee that survives a rejected order (v2: could finish
+unranked), a cap that holds under same-step multi-asset entries, and a
+trend test that is live 16 steps earlier. On the synthetic suites v3's
+fresh-seed worst case (0.9402) matches v2's (0.9415), its trend-up median
+is higher (1.068 vs 1.037), and its pooled median gives up ~1 point
+(0.980 vs 0.989) — the price of trading recoveries instead of sitting
+them out. Full numbers: results.md.
