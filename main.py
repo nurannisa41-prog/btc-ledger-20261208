@@ -1,8 +1,20 @@
-"""BTC Ledger bot v13: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v14: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v13 is an evidence-only release on v11 mechanics: no trading
+v14 is a hygiene and confirmation release on v13/v11 mechanics:
+no trading parameter or guard changed, and decision streams are
+byte-identical to v11 on dev, tuning, and the 61000 holdout. It
+publishes the per-file SHA-256 + git blob bridge for the v13
+commits (local 62854fb, GitHub 24c2b63), restores the authored
+share the v13 transcript bundle lost by dropping two build
+sessions (72.9% -> 93.9% on the restored bundle; fresh usage
+export, 194 priced records), and reports the pre-registered
+confirmation run on the untouched 71000-series block (240
+paths, v13 vs v8/v9 same-block): 1 of 4 acceptance gates
+passed — worst 0.8976 clears its gate, median 0.9676, DD worst
+6.778%, and the paired mean CI vs v8 do not — stated plainly
+in results.md. v13 is an evidence-only release on v11 mechanics: no trading
 parameter or guard changed, and decision streams are byte-identical
 to v11 on dev, tuning, and the 61000 holdout. It folds in the
 paired pathwise win-rates with bootstrap confidence intervals

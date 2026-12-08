@@ -1,13 +1,17 @@
-# Strategy v13 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v14 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
 
-v13 is an evidence-only release on v11 mechanics: no trading
-parameter or guard changed, and decision streams are
-byte-identical to v11 on dev, tuning, and the 61000 holdout
-(hashes in results.md). It adds the paired win-rate / bootstrap
-evidence, the commit checksum bridge, and the v9-verdict
-attestation, and records the rejection of the travel-confirmed
-leader candidate (C3) on pre-registered gates. The strategy
-description below is v11's, unchanged.
+v14 is a hygiene and confirmation release on v13/v11
+mechanics: no trading parameter or guard changed, and
+decision streams are byte-identical to v11 on dev, tuning,
+and the 61000 holdout (hashes in results.md). It publishes
+the v13 commit bridge (local 62854fb ↔ GitHub 24c2b63),
+restores the authored share the v13 transcript bundle lost
+(72.9% -> 93.9% on the restored 35-session bundle with a
+fresh 194-record usage export), and reports the
+pre-registered 71000 confirmation (1 of 4 gates passed;
+results.md). The strategy description below is v11's,
+unchanged; the v13 evidence section follows it, with the v14
+additions at its end.
 
 ## How the bot decides
 
@@ -417,8 +421,9 @@ evidence, stated at that strength.
 
 **Commit bridge (ROI-3).** SHA-256 of the four shipped v11
 files at local commit 6d8fc81, with git blob SHA-1s (blob ids
-are content-addressed, so the GitHub commit b38a4aa carrying
-the same blob ids holds byte-identical files): main.py
+are content-addressed, and the GitHub commit b38a4aa was
+checked at the v13 audit to carry the same four blob ids, so
+its files are byte-identical): main.py
 a477396044e2fb0e753346958f185726c8b7e574d7acfa3c0f3f148369d0adef
 (blob bd67b294a3f756c19c9527b260769e39c9e9178d); STRATEGY.md
 d7a5103855e21ea2f4d44a7a6c56f7285c5fa2bb93082c81cdca901b1cf99f0e
@@ -434,11 +439,53 @@ three documented v10 fixes, and closure row 4 remains a
 labeled reconstruction closed by proof-of-redundancy (full
 attestation in results.md).
 
+## v14 additions: v13 bridge, compliance restoration, 71000 confirmation
+
+**v13 bridge.** SHA-256 of the four shipped v13 files at
+local commit 62854fb, with git blob SHA-1s for the hub to
+verify against GitHub commit 24c2b63 (content-addressed; the
+same blob id means byte-identical content): main.py
+31b922b3b6f99dd7c16828dc61b1e535a6e9f80fb2b20ea421bef9a3ded08dd2
+(blob 393405070c45ddd04d24da3fb659c5973b8d70f3); STRATEGY.md
+a672feb8d791a3e26a33697648fc8b78a349499b0c92d6761406add4571564e2
+(blob 2addfd75ffcef13ce5512dc69484eb8e25ab2977); results.md
+104ed178a5b8c41cf7cda98392c5288812934f0a144f7ec56b3ba0dc672d55f7
+(blob 18c2c5ad4abacd145a135b29955d2f502c3fc4d0); README.md
+a594c55562cc76b66745205f74d4848ca8b828a987141b67fd6cae00a37ada74
+(blob a9ebc26a47a2bfa8dec954f9080e5b849bc76d02).
+
+**Compliance restoration.** The v13 authored share fell
+92.5% -> 72.9% (non-authored 103 -> 415; main.py authored
+706 -> 437) because the v13 bundle dropped the two earliest
+build sessions (`9291924d`, `c920548e`) that the v11 bundle
+carried. v14 re-bundles the 35-session union with a fresh
+usage export (194 priced records, all attached). Kit check
+on the restored bundle at 62854fb: ok=true, authored 1444 of
+1537 counted lines (93.9%; non-authored 93), main.py 720
+authored. The five skips (`committed_secret`,
+`thinking_committed`, `thinking_fresh`, `thinking_own_work`,
+`repo_public`) are notes, named with reasons in results.md.
+
+**71000 confirmation (pre-registered).** Fresh untouched
+block, 240 paths, v13 streams vs v8/v9 same-block: v13 mean
+0.9754, median 0.9676, worst 0.8976, P 14/240, trend_up
+1.0386, DD worst 6.778%, DD median 2.500%, crash_recover
+0.9778/0.9271; v8 0.9739/0.9658/0.8819/13/1.0229/6.548%/
+0.9800/0.9318; v9 0.9744/0.9679/0.8955/13/1.0229/5.678%/
+0.9808/0.9318. Paired: v13−v8 126/87/27, mean +0.0016
+[−0.0008, +0.0040]; v13−v9 114/90/36, mean +0.0011
+[−0.0010, +0.0032] (10,000-resample percentile bootstrap,
+seed 20261209). Gates: worst ≥ 0.8856 PASS; median ≥ 0.9690
+FAIL (0.9676); DD worst ≤ 5.967% FAIL (6.778%); paired mean
+CI strictly above zero FAIL. 1 of 4. The block does not
+upgrade the 61000 low-power statement, and no mechanics
+change ships on it.
+
 ## Dev-window results
 
 | strategy | final BTC | worst DD | score | trades |
 |---|---|---|---|---|
-| **v13 (this bot, = v11 streams)** | 1.008312 | 2.140% | **0.986734** | 15 |
+| **v14 (this bot, = v11 streams)** | 1.008312 | 2.140% | **0.986734** | 15 |
 | v9 (superseded) | — | 2.220% | 0.959234 | 15 |
 | v8 (superseded) | — | 2.291% | 0.9667 | 22 |
 | v6 (superseded) | 0.990865 | 1.933% | 0.971711 | 11 |

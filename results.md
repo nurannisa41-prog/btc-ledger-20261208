@@ -1,4 +1,4 @@
-# Results — v13 vs v11 vs v9 vs v8 vs baselines (exact integer backtester)
+# Results — v14 vs v13 vs v11 vs v9 vs v8 vs baselines (exact integer backtester)
 
 Backtester validated against kit grade-local: momentum baseline score
 620892344722 pBTC, final 787967223127, DD 212032 ppm, 440 trades —
@@ -6,13 +6,47 @@ identical to the kit's own grading. All numbers below are the shipped
 `main.py` (or the named candidate source) run through the exact
 engine, not a research proxy.
 
-**Kit grade-local (v13, process driver; streams identical to v11):
+**Kit grade-local (v14, process driver; streams identical to v11):
 score 986733900701 pBTC, final 1008311980845, worst drawdown
 21400 ppm (2.140%), 15 trades (ETH 8, SOL 3, RAY 4), 0 of 864
 decisions rejected, L1 regrade reproduced byte for byte.**
 Double-run stdout byte-identical (15685 bytes, sha256 prefix
 17b8fbc1897ac954). Dev improves on v9 (959233627561, DD 2.220%):
 score +2.75 pts, drawdown −0.08 pts, same 15 trades.
+
+## v14 changes (hygiene + confirmation, no mechanics change)
+
+v14 ships v13/v11 mechanics unchanged. No trading parameter
+or guard changed; the only `main.py` edit is the header
+docstring. Stream identity re-verified for the shipped source:
+dev 864 decisions sha256
+5cbeb387fafb6f22f5b712fd959c4c18e39c91115cfe6aaaf0aecd0f65e53ff7,
+TUNE 207,360
+b96ffd842e8a23d0fc611a0522873c373e0b27ec5b67825e389e199a975be712,
+HOLD61 207,360
+09e1cec04f51cbd159c0bf45e6de7346e1060422d625562cde1ef9de063b3da4 —
+all three match the v11 hashes exactly, and the dev double-run
+is byte-identical. Every v11/v13 trading number below is
+therefore the v14 number.
+
+v14 answers the v13 audit (FAIL 8.5/10; one new artifact: the
+unbridged v13 commit parity; a compliance regression in
+authored share) with two legs, pre-registered before any v14
+run:
+
+- Leg 1 (hygiene): the per-file SHA-256 + git blob SHA-1
+  bridge for v13 local `62854fb` ↔ GitHub `24c2b63` (Leg B
+  below); a fresh usage export and re-bundle restoring the
+  authored share (compliance section below); stale pre-push
+  packet language removed.
+- Leg 2 (confirmation): the pre-registered run on the fresh
+  untouched 71000-series block, 240 paths, v13 (= v11
+  streams) vs v8/v9 same-block, with paired bootstrap CIs and
+  the crash_recover slice. Result: 1 of 4 acceptance gates
+  passed. The confirmation does not confirm superiority at
+  the pre-registered strength; the numbers are reported
+  plainly below and the hygiene package ships on its own
+  merits.
 
 ## v13 changes (evidence-only, no mechanics change)
 
@@ -144,26 +178,100 @@ coin flip on wins (101/102) with the aggregate edge carried by
 tail magnitude (trend_up +0.0130, P +1 path) and dev. This is
 the low-power statement the aggregate tables imply, now priced:
 displacement of v8 by v11 rests on worst-path, DD, dev, and
-trend_up evidence jointly, not on a significant mean shift. No
-fresh-block paired table is reported for v11 vs v8/v9: the
-71000-series block was pre-registered as C3 acceptance only,
-and C3 failed its 61000 gate, so the block remains untouched
-for a future candidate rather than being spent as a second
-look at settled comparisons.
+trend_up evidence jointly, not on a significant mean shift. At
+v13 the 71000-series block was pre-registered as C3 acceptance
+only and stayed untouched when C3 failed its 61000 gate. v14
+spent it as the pre-registered confirmation block for the
+shipped streams (next section): the fresh-block paired table
+below is that run, gates and all.
 
-## Leg B (ROI-3): commit bridge and v9-verdict attestation
+## v14 Leg 2: pre-registered confirmation on the fresh 71000 block
 
-Per-file SHA-256 of the four shipped v11 files at local commit
+Pre-registered before the run (gates, block, bootstrap spec
+fixed in advance): block `build_block(71000, 72000, 73000)`,
+240 paths, same regime mix as 61000; arms v13 (= v11 streams),
+v8, v9 same-block. The 71000 block had never been run for any
+arm before this registration. Paired bootstrap: pathwise
+deltas resampled with replacement, 10,000 resamples, seed
+20261209, percentile 95% CI (2.5th/97.5th percentile of the
+bootstrap distribution of the mean and of the median) — the
+same spec as the 61000 paired analysis.
+
+| metric (71000) | v8 | v9 | v13 (= v14 streams) |
+|---|---|---|---|
+| score mean | 0.9739 | 0.9744 | **0.9754** |
+| score median | 0.9658 | 0.9679 | 0.9676 |
+| score worst | 0.8819 | 0.8955 | **0.8976** |
+| P(score > 1.05) | 13/240 | 13/240 | **14/240** |
+| trend_up median | 1.0229 | 1.0229 | **1.0386** |
+| DD worst | 6.548% | **5.678%** | 6.778% |
+| DD median | 2.601% | 2.541% | **2.500%** |
+| mean trades/path | 13.97 | 13.36 | **12.13** |
+| crash_recover median/min | 0.9800/0.9318 | **0.9808/0.9318** | 0.9778/0.9271 |
+| dev score / DD / trades | 0.9667 / 2.291% / 22 | 0.9592 / 2.220% / 15 | **0.9867 / 2.140% / 15** |
+
+Paired pathwise (240 paths): v13 − v8: 126 wins / 87 losses /
+27 ties (win rate 0.5915 of decided, 0.5250 of all), mean
+delta +0.0016 [95% CI −0.0008, +0.0040], median delta +0.0009
+[0.0000, +0.0029]. v13 − v9: 114/90/36 (0.5588 decided,
+0.4750 all), mean delta +0.0011 [−0.0010, +0.0032], median
+delta 0.0000 [0.0000, +0.0010].
+
+Acceptance gates (pre-registered, from the v13 audit's ROI-2):
+
+| gate | threshold | v13 measured | verdict |
+|---|---|---|---|
+| worst | ≥ 0.8856 | 0.8976 | PASS |
+| median | ≥ 0.9690 | 0.9676 | FAIL |
+| DD worst | ≤ 5.967% | 6.778% | FAIL |
+| paired mean CI vs v8 | strictly above 0 | [−0.0008, +0.0040] | FAIL |
+
+1 of 4 gates passed. Read plainly: on a second untouched
+block the shipped streams again lead v8 and v9 on mean,
+worst, tail count, trend_up, DD median, and dev, and win more
+paths than they lose — but the median sits below the 61000
+median the gate was anchored to, the worst-path drawdown on
+this block (6.778%) exceeds both v9's 5.678% and the 5.967%
+gate, the crash_recover slice favors v9/v8 slightly, and the
+paired mean CI vs v8 still includes zero. The confirmation
+therefore does not upgrade the 61000 statement: the edge over
+v8 remains joint worst/DD-median/dev/trend evidence at low
+statistical power, now with a worse DD-worst draw on the
+fresh block. No mechanics change is justified by this block
+alone, and none ships in v14.
+
+## Leg B (ROI-3): commit bridges and v9-verdict attestation
+
+**v13 bridge (v14 Leg 1; closes the v13 audit's new
+artifact).** Per-file SHA-256 of the four shipped v13 files at
+local commit `62854fb7a2e960ad0273f1b2b9446890d35024f6`, with
+the git blob SHA-1 each file hashes to in that commit's tree
+(computed locally: `git ls-tree 62854fb`, cross-checked by
+`git hash-object` on each file's committed content — all four
+agree). Git blob ids are content-addressed: a GitHub tree
+entry carrying the same blob id holds byte-identical content,
+hence the same SHA-256. The GitHub v13 commit is `24c2b63`
+(web-upload commit on `nurannisa41-prog/btc-ledger-20261208`);
+the blob ids below are the values the hub verifies against
+that commit's tree in the browser.
+
+| file | bytes | SHA-256 (local 62854fb) | git blob SHA-1 |
+|---|---|---|---|
+| main.py | 36512 | 31b922b3b6f99dd7c16828dc61b1e535a6e9f80fb2b20ea421bef9a3ded08dd2 | 393405070c45ddd04d24da3fb659c5973b8d70f3 |
+| STRATEGY.md | 27351 | a672feb8d791a3e26a33697648fc8b78a349499b0c92d6761406add4571564e2 | 2addfd75ffcef13ce5512dc69484eb8e25ab2977 |
+| results.md | 20831 | 104ed178a5b8c41cf7cda98392c5288812934f0a144f7ec56b3ba0dc672d55f7 | 18c2c5ad4abacd145a135b29955d2f502c3fc4d0 |
+| README.md | 2892 | a594c55562cc76b66745205f74d4848ca8b828a987141b67fd6cae00a37ada74 | a9ebc26a47a2bfa8dec954f9080e5b849bc76d02 |
+| LICENSE (unchanged) | 1131 | 1d795dce2fd751484d1ef8c97cdd03f3cb1304284b2be97f40fdd6a81a0b7778 | ff32fdb173c1f4003f1c8a2d884af11d8d7e767a |
+
+**v11 bridge (v13 Leg B, verified).** Per-file SHA-256 of the
+four shipped v11 files at local commit
 `6d8fc814ae246b5d85463f04d48b501ff670199c`, with the git blob
-SHA-1 each file hashes to in that commit's tree. Git blob ids
-are content-addressed: a GitHub tree entry carrying the same
-blob id holds byte-identical content, hence the same SHA-256.
-The GitHub v11 commit `b38a4aa` (web-upload commit on
-`nurannisa41-prog/btc-ledger-20261208`) was recorded at push
-time as carrying the same four files (repo root verified,
-`main.py` header "BTC Ledger bot v11"); the bridge below is the
-check that record must satisfy — same blob ids at `b38a4aa`,
-same SHA-256 values.
+SHA-1 each file hashes to in that commit's tree. The GitHub
+v11 commit `b38a4aa` (web-upload commit on
+`nurannisa41-prog/btc-ledger-20261208`) carries the same four
+blob ids — the bridge was checked 4/4 at the v13 audit — so
+the GitHub files are byte-identical to the local v11 files
+below.
 
 | file | bytes | SHA-256 (local 6d8fc81) | git blob SHA-1 |
 |---|---|---|---|
@@ -194,6 +302,53 @@ effect in every form), and if the verdict text is ever
 recovered, row 4 must be replaced with the recovered wording
 and re-closed against it. No other row depends on the missing
 text: rows 1–3 map the documented v10 fixes one-to-one.
+
+## Compliance: authored-share regression, cause, and restoration (v14 Leg 1)
+
+The v13 kit check reported authored share 72.9% (1122 of
+1537 counted lines; non-authored 415), down from v11's 92.5%
+(1287 of 1390; non-authored 103), with main.py authored lines
+falling 706 -> 437 even though the v13 `main.py` diff is the
+header docstring only. Cause, measured: the v13 transcript
+bundle (32 sessions) dropped two sessions the v11 bundle (28
+sessions) carried — `9291924d` and `c920548e`, the two
+earliest build sessions, credited with 206+ counted lines at
+v11 — so the lines those sessions authored lost their
+transcript coverage, and counted lines grew with the longer
+v13 results.md. The regression was bundle coverage, not
+authorship and not mechanics.
+
+Restoration: v14 re-bundles the union session set (35
+sessions: the v11 set, the v13 set, and the v14 build
+session) with a fresh usage export (194 priced usage records,
+all 194 attached; the v13 bundle carried 29). Kit check on
+the restored bundle at the v13 commit `62854fb` (isolating
+the bundle change from any file change): ok=true;
+thinking_reproduces 1444 of 1537 counted lines (93.9%
+authored, 0 pasted; non-authored 93), main.py 720 authored
+lines; thinking_priced 194 records. Authored share before/
+after: 72.9% -> 93.9% (v11 baseline 92.5%). The v14 commit's
+own kit check is reported in the v14 audit packet.
+
+The five kit-check skips, named explicitly (identical set at
+v11, v13, and the restored bundle; each is a note, none
+blocks):
+
+- `committed_secret` — no `--dotenv` given locally; the site
+  scans the entry history for pushed secrets at submit.
+- `thinking_committed` — the entry is unsigned locally;
+  submit signs the entry message over the uploaded
+  transcripts.
+- `thinking_fresh` — only 329 of 1444 credited lines (22.7%
+  on the restored bundle) come from sessions showing the
+  anchor line before their first counted write; a note, the
+  entry is not rejected for it.
+- `thinking_own_work` — sessions fetched other entries'
+  make.fun output for reference; none of it sits in the
+  deliverable in runs; a note, never a rejection.
+- `repo_public` — a source-bundle entry has no GitHub
+  repository to make public; `submit --source` uploads its
+  history.
 
 ## 61000 same-block outcomes: v8 / v9 / v13 (= v11 streams)
 

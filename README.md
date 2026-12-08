@@ -4,7 +4,7 @@ Entrypoint: `main.py` (Python 3.13, standard library only). Reads one JSON
 candle per line on stdin, writes one decision per line on stdout, per
 agent-fun/btc-ledger/v1. Deterministic; no network, clock, or file access.
 
-Strategy v13: quantized slow-trend sleeve (20%/50%, 80% for the
+Strategy v14: quantized slow-trend sleeve (20%/50%, 80% for the
 largest-spread asset at ≥1.4% spread, fresh entries confirmed at
 +0.75% trailing return) with trend hysteresis, dip overlay,
 pending-aware 95% total-exposure cap, equity gate with flat re-anchor,
@@ -19,9 +19,18 @@ see `STRATEGY.md`. Backtest evidence: `results.md`.
 Dev-window score (kit grade-local, process driver): 986733900701
 pBTC (final 1008311980845, worst drawdown 2.140%, 15 trades, 0 of 864
 decisions rejected, L1 regrade byte-identical), versus the momentum
-baseline's 0.620892. v13 is an evidence-only release on v11
-mechanics (decision streams byte-identical to v11 on dev,
-tuning, and the 61000 holdout): it adds paired win-rates with
+baseline's 0.620892. v14 is a hygiene and confirmation
+release on v13/v11 mechanics (decision streams byte-identical
+to v11 on dev, tuning, and the 61000 holdout): it publishes
+the v13 commit bridge (local 62854fb ↔ GitHub 24c2b63),
+restores the authored share the v13 transcript bundle lost
+by dropping two build sessions (72.9% -> 93.9% on the
+restored 35-session bundle, fresh 194-record usage export),
+and reports the pre-registered confirmation on the untouched
+71000 block (240 paths: 1 of 4 gates passed — worst 0.8976
+clears, median 0.9676, DD worst 6.778%, and the paired mean
+CI vs v8 [−0.0008, +0.0040] do not). v13 is an evidence-only
+release on v11 mechanics: it adds paired win-rates with
 bootstrap confidence intervals (v11 vs v8/v9 on 61000; every
 mean-delta CI includes zero — the edge is joint worst/DD/dev/
 trend evidence at low statistical power), the per-file SHA-256
