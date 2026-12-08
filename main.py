@@ -1,10 +1,22 @@
-"""BTC Ledger bot v6: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v7: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v6 keeps v5's convexity parameters (cap 95%, strong size 50%, breaker 2.0%
+v7 keeps v6's convexity parameters (cap 95%, strong size 50%, breaker 2.0%
 on current-close equity, trend live after 24 closes) and fixes the defects
-an independent audit found in v5:
+an independent audit found in v6: the leader test raced intra-step (two
+assets could both read as leader; a stalled feed could block leadership;
+the hysteresis-free 70<->50 boundary churned on the 19% rebalance
+trigger), the equity gate locked out re-entry after fee-sized losses
+(254 of 864 dev asset-steps), and falsified early-re-anchor code shipped
+dead. v7 hardens leadership (completed-step spread snapshot, recency
+guard, hysteresis), separates fee-nick lockouts from crash protection
+with a fast equity re-anchor after non-breaker exits (a small-loss
+deadband and a cross-asset crash brake were grid-tested and rejected),
+adds a solo-breakout tier and a complete-step breaker sweep, and strips
+the dead code. Selection ran on
+240 tuning paths only, accepted on a fresh untouched 240-path holdout.
+v6's fixes over v5:
 
   - Full closes emit pct=100. The ledger clamps an excess sell pct to the
     whole position, so a full close liquidates exactly the position even
@@ -53,7 +65,7 @@ Strategy (see STRATEGY.md for the full description and backtest evidence):
     (trailing return >= +1%), a close more than 1.5 sigma below the
     rolling 24-candle mean raises the target to 50% until the price
     recovers to the mean.
-  - Targets are quantized to {0, 20, 50}% and trades fire only on >=19%
+  - Targets are quantized to {0, 20, 50, 70}% (85% solo-breakout tier) and trades fire only on >=19%
     adjustments, full closes, or fresh >=20% entries: the 20% minimum trade
     would otherwise churn sub-20% rebalances.
   - Total exposure across assets is capped at 95% of holdings, counting
@@ -128,12 +140,13 @@ DD_BREAK_PCT = 2.0
 COOLDOWN_STEPS = 16
 EQ_EMA_ALPHA = 0.04
 EQ_REANCHOR_STEPS = 72
-EQ_EARLY_REANCHOR = 0
-EQ_EARLY_VOL_MAX = 0.0045
-EQ_EARLY_TRAIL_MIN = 0.015
-EQ_EARLY_MIN_FLAT = 0
+EQ_FAST_REANCHOR = 1
 LEADER_PCT = 70
 LEADER_SPREAD_MULT = 2.0
+LEADER_HOLD_SPREAD = 0.006
+LEADER_BEAT_MARGIN = 0.002
+SOLO_PCT = 85
+SOLO_SPREAD = 0.008
 FORCE_STEP = 250
 FORCE_RETRY_STEPS = 3
 MIN_PCT = 20
@@ -262,6 +275,7 @@ class Bot:
         self.force_asset = None
         self.force_step = -1
         self.force_fill_step = -1
+        self.leader_asset = None
 
     def equity(self):
         total = self.btc
@@ -434,15 +448,30 @@ class Bot:
             if self.flat_steps >= EQ_REANCHOR_STEPS:
                 self.eq_ema = e
                 self.flat_steps = 0
-            elif (EQ_EARLY_REANCHOR and step > self.flat_until
-                    and self.flat_steps >= EQ_EARLY_MIN_FLAT and self._stabilized()):
-                # Trend-verified early re-anchor: the blind timer alone
-                # walks back into ongoing crashes, so early re-entry
-                # needs the market to prove stabilization first.
+            elif (EQ_FAST_REANCHOR and step > self.flat_until
+                    and self.peak > 0
+                    and (self.peak - e) * 100.0 / self.peak < 0.8):
+                # Fast re-anchor after a non-breaker exit: when the book
+                # went flat within 0.8% of peak, the exit was a fee nick
+                # or a trend exit, not a crash, so the 72-step shield has
+                # nothing to protect. Post-crash flats (dd >= 0.8%) keep
+                # the full timer.
                 self.eq_ema = e
                 self.flat_steps = 0
         else:
             self.flat_steps = 0
+        # Complete-step breaker sweep: the live per-candle check can
+        # miss an asset processed before the breach became visible in
+        # a later asset's close; re-test the breaker once per step on
+        # complete-step equity so no asset keeps a 2-step exit lag.
+        if self.peak > 0 and step > self.flat_until:
+            dd_pct = (self.peak - e) * 100.0 / self.peak
+            if dd_pct >= DD_BREAK_PCT:
+                self.flat_until = step + COOLDOWN_STEPS
+                self.peak_reanchored = False
+                for a in ASSETS:
+                    self.assets[a].dip = False
+        self._update_leader(step)
         if self.flat_until >= 0 and step >= self.flat_until + 1 and not self.peak_reanchored:
             # Cooldown expired: re-anchor the peak to current holdings so a
             # realized loss below the old peak cannot re-arm the breaker
@@ -450,28 +479,6 @@ class Bot:
             # so a step with no candles cannot skip the re-anchor.
             self.peak = e
             self.peak_reanchored = True
-
-    def _stabilized(self):
-        """Market-stabilization proof for the early equity re-anchor: some
-        asset is in a confirmed uptrend with a strong EMA spread, low
-        volatility, a trailing 24-step return of at least +1.5%, and a
-        close at a new 24-candle high."""
-        for a in ASSETS:
-            st = self.assets[a]
-            if not st.trend_on or len(st.closes) < 25:
-                continue
-            v = st.vol()
-            if v is None or v > EQ_EARLY_VOL_MAX:
-                continue
-            spread = (st.ema_fast - st.ema_slow) / st.closes[-1]
-            if spread < STRONG_SPREAD:
-                continue
-            tr24 = st.trail_ret(24)
-            if tr24 is None or tr24 < EQ_EARLY_TRAIL_MIN:
-                continue
-            if st.closes[-1] >= max(st.closes[-24:]):
-                return True
-        return False
 
     def _breaker_check(self, step):
         """Circuit breaker on the current candle's close equity. Called
@@ -509,19 +516,40 @@ class Bot:
                 return True
         return False
 
-    def _is_leader(self, asset, spread):
-        """True when this asset has the largest EMA spread among assets
-        in a confirmed uptrend (ties broken by universe order)."""
+    def _update_leader(self, step):
+        """Leader state from completed-step spreads, refreshed once per
+        step at step start (every asset's closes run through the
+        previous step, so no asset can claim leadership on a fresher
+        spread than another's -- the intra-step dual-leader race is
+        structurally impossible). Only assets with a candle within the
+        last 2 steps are eligible, so a stalled feed cannot block
+        leadership. Hysteresis: the holder keeps the 70% tier while
+        its spread stays >= LEADER_HOLD_SPREAD and no rival beats it
+        by LEADER_BEAT_MARGIN; entry needs spread >= 2x the strong
+        threshold. Without hysteresis the 70<->50 boundary sits
+        exactly on the 19% rebalance trigger and churns fees."""
+        spreads = {}
         for a in ASSETS:
-            if a == asset:
-                continue
             st = self.assets[a]
-            if not st.trend_on or not st.closes or st.ema_fast is None:
+            if (not st.trend_on or not st.closes or st.ema_fast is None
+                    or st.last_step < step - 2):
                 continue
-            other = (st.ema_fast - st.ema_slow) / st.closes[-1]
-            if other > spread or (other == spread and ASSETS.index(a) < ASSETS.index(asset)):
-                return False
-        return True
+            spreads[a] = (st.ema_fast - st.ema_slow) / st.closes[-1]
+        cur = self.leader_asset
+        if cur in spreads and spreads[cur] >= LEADER_HOLD_SPREAD:
+            beaten = any(sp > spreads[cur] + LEADER_BEAT_MARGIN
+                         for a, sp in spreads.items() if a != cur)
+            if not beaten:
+                return
+        best, best_sp = None, None
+        for a in ASSETS:
+            if a in spreads and (best_sp is None or spreads[a] > best_sp):
+                best, best_sp = a, spreads[a]
+        self.leader_asset = best if (best_sp is not None
+                                     and best_sp >= STRONG_SPREAD * LEADER_SPREAD_MULT) else None
+
+    def _is_leader(self, asset):
+        return self.leader_asset == asset
 
     def target_pct(self, step, asset):
         st = self.assets[asset]
@@ -551,12 +579,21 @@ class Bot:
             spread = (st.ema_fast - st.ema_slow) / st.closes[-1]
             if spread >= STRONG_SPREAD:
                 t = STRONG_PCT
-                if (LEADER_PCT > STRONG_PCT and spread >= STRONG_SPREAD * LEADER_SPREAD_MULT
-                        and self._is_leader(asset, spread)):
+                if LEADER_PCT > STRONG_PCT and self._is_leader(asset):
                     # Leader concentration: the single strongest-spread
                     # asset may use more of the cap, so a one-asset
                     # breakout is not starved waiting for a second alt.
                     t = LEADER_PCT
+                    if (SOLO_PCT > LEADER_PCT and spread >= SOLO_SPREAD
+                            and not vol_capped
+                            and self._solo_trend(step, asset)):
+                        # Solo breakout: with only one asset in trend,
+                        # the leader may use nearly the whole cap. (A
+                        # cross-asset crash brake paired with this tier
+                        # was grid-tested and rejected: it cost tail
+                        # probability and moved no worst-path or regime
+                        # median.)
+                        t = SOLO_PCT
         if vol_capped:
             t = min(t, BASE_PCT)
         mu, sd = st.mu_sd()
@@ -580,6 +617,17 @@ class Bot:
         if self.gated():
             t = min(t, self.weight_pct(asset))
         return t
+
+    def _solo_trend(self, step, asset):
+        """True when this is the only asset in a confirmed uptrend with
+        a recent candle."""
+        for a in ASSETS:
+            if a == asset:
+                continue
+            st = self.assets[a]
+            if st.trend_on and st.last_step >= step - 2:
+                return False
+        return True
 
     def force_decide(self, step, asset):
         """Activity guarantee driven by settled fills, with retries when an

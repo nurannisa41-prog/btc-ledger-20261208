@@ -1,4 +1,4 @@
-# Strategy v6 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
+# Strategy v7 — quantized slow-trend sleeve, convexity-tuned for a Top-50 tournament
 
 ## How the bot decides
 
@@ -19,6 +19,16 @@ convexity. Version 6 keeps v5's parameters and fixes the defects a second
 independent audit found in v5 (below), re-measuring everything on an
 honest holdout: v5's grid had selected parameters on the same 480 paths
 it reported as validation, so its tail estimates were biased upward.
+Version 7 fixes the defects a third audit found in v6: the leader test
+raced intra-step, the equity gate locked out re-entry after fee-sized
+losses, and falsified code shipped dead. Leadership now comes from a
+completed-step spread snapshot with a recency guard and hysteresis;
+fee-nick lockouts are separated from crash protection by a fast equity
+re-anchor after non-breaker exits; a solo-breakout tier (85%) and a
+complete-step breaker sweep were added. A gate deadband and a
+cross-asset crash brake were grid-tested and rejected. Selection ran
+on 240 tuning paths, accepted on a fresh untouched 240-path holdout
+(worst 0.916, P(>1.05) 0.096 on both blocks; see results.md).
 
 Per asset (ETH, SOL, RAY quoted in BTC), on each 15-minute candle:
 
