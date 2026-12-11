@@ -1,34 +1,8 @@
-"""BTC Ledger bot v14: quantized slow-trend sleeve with dip overlay, equity gate,
+"""BTC Ledger bot v11: quantized slow-trend sleeve with dip overlay, equity gate,
 directional vol gate, trailing stops, pending-aware total-exposure cap, a
 re-anchoring drawdown circuit breaker, and a fill-counted activity guarantee.
 
-v14 is a hygiene and confirmation release on v13/v11 mechanics:
-no trading parameter or guard changed, and decision streams are
-byte-identical to v11 on dev, tuning, and the 61000 holdout. It
-publishes the per-file SHA-256 + git blob bridge for the v13
-commits (local 62854fb, GitHub 24c2b63), restores the authored
-share the v13 transcript bundle lost by dropping two build
-sessions (72.9% -> 93.9% on the restored bundle; fresh usage
-export, 194 priced records), and reports the pre-registered
-confirmation run on the untouched 71000-series block (240
-paths, v13 vs v8/v9 same-block): 1 of 4 acceptance gates
-passed — worst 0.8976 clears its gate, median 0.9676, DD worst
-6.778%, and the paired mean CI vs v8 do not — stated plainly
-in results.md. v13 is an evidence-only release on v11 mechanics: no trading
-parameter or guard changed, and decision streams are byte-identical
-to v11 on dev, tuning, and the 61000 holdout. It folds in the
-paired pathwise win-rates with bootstrap confidence intervals
-(v11 vs v8/v9 on 61000), the per-file SHA-256 bridge between the
-local and GitHub v11 commits, and the formal v9-verdict attestation.
-Two mechanics candidates were evaluated and rejected on
-pre-registered gates before this release: the rebound re-entry
-sleeve (v12, negative in both forms; no rebound symbols remain)
-and the travel-confirmed leader C3 (leader 80% also at spread
->= 0.8% with 48-step trailing return >= +3.0%), which lifted
-61000 P(score > 1.05) from 20/240 to 23/240 but lowered the 61000
-median from 0.9690 to 0.9684 and the mean by 0.0006, failing the
-pre-registered median gate; it is not shipped. v11 is a hygiene
-and evidence release over v10 with no trading
+v11 is a hygiene and evidence release over v10 with no trading
 parameter or guard changed: the behaviorally dead profit-tiered
 breaker width is collapsed to the single shipped 2.0% width (the
 tier returned 2.0% on both branches, so decision streams are
@@ -521,10 +495,11 @@ class Bot:
                 # the exit drawdown is the event's realized drawdown.
                 self.breaker_dd = self.exit_dd
         self.was_flat = flat_now
-        # Peak re-anchor BEFORE the breaker sweep: once the cooldown of
-        # a breaker event expires, the peak re-anchors to current
-        # holdings exactly once, so the sweep below tests drawdown
-        # against the fresh peak and cannot re-arm on the stale peak
+        # Peak re-anchor before the per-candle breaker checks resume:
+        # once the cooldown of a breaker event expires, the peak
+        # re-anchors to current holdings exactly once, so the checks
+        # test drawdown against the fresh peak and cannot re-arm on
+        # the stale peak
         # (v7's sweep ran first and re-fired every step after expiry,
         # a permanent lockout). >= with a once-per-event flag, so a
         # step with no candles cannot skip the re-anchor.
@@ -620,8 +595,12 @@ class Bot:
         leadership. Hysteresis: the holder keeps the leader tier while
         its spread stays >= LEADER_HOLD_SPREAD and no rival beats it
         by LEADER_BEAT_MARGIN; entry needs spread >= 2x the strong
-        threshold. Without hysteresis the 80<->50 boundary sits
-        exactly on the 19% rebalance trigger and churns fees."""
+        threshold. The 80<->50 tier gap is 30% (80-50), above the
+        19% rebalance trigger, so a hysteresis-free tier boundary
+        would churn fees on every crossing; the leader tier holds at
+        0.8%/0.6% and the 80% lift gate is the bare 1.4% test
+        (priced hysteresis variant rejected on the keep-rule;
+        see btc-liftfix-20261211.md)."""
         spreads = {}
         for a in ASSETS:
             st = self.assets[a]
